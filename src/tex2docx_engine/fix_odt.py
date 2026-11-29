@@ -86,8 +86,8 @@ ROOT_CLOSE = '</office:document-content>'
 # marker ukuran gambar dari t2dcfg (hook key Gin + pembungkus
 # \Ginclude@graphics) — tepat sebelum <draw:frame> yang dirender tex4ht.
 RE_T2DIMG = re.compile(
-    r'<!--t2dimg:hasw=([01]),w=([\d.]+)pt,hash=([01]),h=([\d.]+)pt,'
-    r'scale=([\d.]+)-->\s*(<draw:frame\b[^>]*>)')
+    r'<!--\s*t2dimg:hasw=([01]),w=([\d.]+)pt,hash=([01]),h=([\d.]+)pt,'
+    r'scale=([\d.]+)\s*-->\s*(<draw:frame\b[^>]*>)')
 RE_EMPTY_MROW = re.compile(r'<mrow\s*/>|<mrow>\s*</mrow>')
 RE_LONE_MO = re.compile(
     r'(<math\b[^>]*>)\s*(?:<mrow\s*/>|<mrow>\s*</mrow>)*'
@@ -118,8 +118,8 @@ def _apply_latex_image_sizes(xml):
         has_h, req_h = m.group(3) == '1', float(m.group(4))
         scale = float(m.group(5))
         frame = m.group(6)
-        mw = re.search(r'svg:width="([\d.]+)pt"', frame)
-        mh = re.search(r'svg:height="([\d.]+)pt"', frame)
+        mw = re.search(r'svg:width=["\']([\d.]+)pt["\']', frame)
+        mh = re.search(r'svg:height=["\']([\d.]+)pt["\']', frame)
         if not (mw and mh):
             return frame
         ow, oh = float(mw.group(1)), float(mh.group(1))
@@ -137,8 +137,8 @@ def _apply_latex_image_sizes(xml):
             nw, nh = ow * 0.75 * scale, oh * 0.75 * scale
         else:
             return frame
-        frame = re.sub(r'svg:width="[^"]*"', f'svg:width="{nw:.2f}pt"', frame)
-        frame = re.sub(r'svg:height="[^"]*"', f'svg:height="{nh:.2f}pt"', frame)
+        frame = re.sub(r'svg:width=["\'][^"\']*["\']', f'svg:width="{nw:.2f}pt"', frame)
+        frame = re.sub(r'svg:height=["\'][^"\']*["\']', f'svg:height="{nh:.2f}pt"', frame)
         return frame
     out = RE_T2DIMG.sub(repl, xml)
     return out, len(RE_T2DIMG.findall(xml))
@@ -719,7 +719,7 @@ def run(SRC, DST):
         return el
 
     def consume(el):
-        """Terapkan semua sumber marker pada blok konten `el`.
+        r"""Terapkan semua sumber marker pada blok konten `el`.
 
         Scope align = SATU state (`state['align']`) untuk SEMUA sumber
         marker: antar-blok (walk), leading/trailing paragraf (pass A),

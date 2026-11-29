@@ -97,8 +97,8 @@ def test_gambar_besar_non_logo_tak_menyusut_jadi_logo(tmp_path):
     dst = str(tmp_path / 'out.docx')
     pkg.polish.run(src, dst)
     doc = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
-    want_w = int(13.5 * EMU_CM)
-    assert f'cx="{want_w}"' in doc                     # clamp 13.5cm, bukan logo
+    want_w = int(14.3 * EMU_CM)
+    assert f'cx="{want_w}"' in doc                     # clamp 14.3cm, bukan logo
     assert f'cx="{int(5.5 * EMU_CM)}"' not in doc
 
 

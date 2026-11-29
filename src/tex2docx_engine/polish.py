@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 EMU_CM = 360000
-MAX_W_CM, MAX_H_CM, LOGO_CM = 13.5, 18.0, 5.5
+MAX_W_CM, MAX_H_CM, LOGO_CM = 14.3, 18.0, 5.5
 
 
 def run(SRC, DST, FONT='Times New Roman'):
@@ -173,15 +173,15 @@ def run(SRC, DST, FONT='Times New Roman'):
     # ekor paragraf persamaan ratakan list-item: ... <w:tab/> run + nomor run
     # + </w:p> — nomor persamaan (x.y) selalu run terakhir.
     RE_EQNUM_TAIL = re.compile(
-        r'(<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:tab\s*/>(?:(?!</w:r>).)*?</w:r>)\s*'
-        r'(<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:t[^>]*>\((\d+(?:\.\d+)*)\)</w:t>'
-        r'\s*</w:r>)\s*</w:p>$', re.S)
+        r'(?:<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:tab\s*/>(?:(?!</w:r>).)*?</w:r>\s*)?'
+        r'(<w:r\b[^>]*>(?:(?!</w:r>).)*?(?:<w:tab\s*/>)?(?:(?!</w:r>).)*?'
+        r'<w:t[^>]*>\((\d+(?:\.\d+)*)\)</w:t>\s*</w:r>)\s*</w:p>$', re.S)
 
     n_eqwrap = [0]
 
     def _wrap_flat_eq_para(m):
         p = m.group(0)
-        if '<m:oMath' not in p:
+        if '<m:oMath' not in p or '<w:tab' not in p:
             return p
         sp = RE_EQNUM_TAIL.search(p)
         if not sp:
@@ -189,7 +189,7 @@ def run(SRC, DST, FONT='Times New Roman'):
         head = p[:sp.start()]
         head = re.sub(r'^<w:p\b[^>]*>(?:<w:pPr>.*?</w:pPr>)?', '', head,
                       count=1, flags=re.S)
-        num_run = re.sub(r'<w:tab\s*/>', '', sp.group(2))
+        num_run = re.sub(r'<w:tab\s*/>', '', sp.group(1))
         n_eqwrap[0] += 1
         return _build_3col_eq_table(head, num_run)
 

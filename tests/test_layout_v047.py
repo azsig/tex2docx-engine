@@ -204,7 +204,7 @@ def test_paragraf_omml_tak_ditata(tmp_path):
     assert 'w:line="360"' not in eqp and 'w:firstLine' not in eqp
 
 
-# ---------- polish: drawing besar tetap clamp 13.5cm (regresi) ----------
+# ---------- polish: drawing besar tetap clamp 14.3cm (regresi) ----------
 
 def test_drawing_besar_non_logo_tetap_clamp(tmp_path):
     cx, cy = int(30 * EMU_CM), int(22.5 * EMU_CM)
@@ -212,4 +212,61 @@ def test_drawing_besar_non_logo_tetap_clamp(tmp_path):
     dst = str(tmp_path / 'out.docx')
     pkg.polish.run(src, dst)
     doc = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
-    assert f'cx="{int(13.5 * EMU_CM)}"' in doc
+    assert f'cx="{int(14.3 * EMU_CM)}"' in doc
+
+
+def test_drawing_095_textwidth_tak_terpotong(tmp_path):
+    cx, cy = int(13.6 * EMU_CM), int(8 * EMU_CM)      # 0.95\textwidth
+    src = _docx_drawing(tmp_path, 'g.png', cx, cy)
+    dst = str(tmp_path / 'out.docx')
+    pkg.polish.run(src, dst)
+    doc = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
+    assert f'cx="{cx}"' in doc
+
+
+# ---------- v0.4.8: tab + nomor dalam SATU w:r ----------
+
+def test_persamaan_list_tab_dan_nomor_satu_run(tmp_path):
+    xml = (f'<?xml version="1.0"?><w:document xmlns:w="{W_NS}" '
+           f'xmlns:m="{M_NS}"><w:body>'
+           '<w:p><w:pPr><w:spacing w:before="100"/></w:pPr>'
+           f'<m:oMath xmlns:m="{M_NS}"><m:r><m:t>x=y</m:t></m:r></m:oMath>'
+           '<w:r><w:rPr></w:rPr><w:tab/><w:t>(3.45)</w:t></w:r></w:p>'
+           '</w:body></w:document>')
+    src = tmp_path / 'in.docx'
+    with zipfile.ZipFile(src, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('word/document.xml', xml)
+        z.writestr('word/_rels/document.xml.rels',
+                   '<?xml version="1.0"?><Relationships/>')
+        z.writestr('word/styles.xml', '<?xml version="1.0"?><w:styles/>')
+    dst = str(tmp_path / 'out.docx')
+    pkg.polish.run(str(src), dst)
+    doc = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
+    assert '<w:gridCol w:w="6894"/>' in doc
+    assert '(3.45)' in doc and '<w:tab/>' not in doc
+    assert doc.count('<w:tbl>') == 1
+
+
+# ---------- v0.4.8: marker t2dimg ber-spasi + kutip tunggal ----------
+
+def test_t2dimg_komentar_berspasi_dan_kutip_tunggal():
+    cm = ('<!--   t2dimg:hasw=1,w=156.49014pt,hash=0,h=0.0pt,scale=1   -->'
+          "<draw:frame svg:width='414pt' svg:height='430pt'>")
+    out, n = pkg.fix_odt._apply_latex_image_sizes(cm)
+    assert n == 1
+    assert 'svg:width="156.49pt"' in out
+    assert f'svg:height="{156.49014 * 430 / 414:.2f}pt"' in out
+
+
+# ---------- v0.4.8: t2dcfg tanpa nama makro bertanda minus ----------
+
+def test_t2dcfg_nama_makro_huruf_saja_dan_fallback_chapter():
+    from pathlib import Path
+    cfg = (Path(pkg.__file__).parent / 't2dcfg.cfg').read_text('utf-8')
+    code = '\n'.join(l for l in cfg.splitlines() if not l.lstrip().startswith('%'))
+    assert '\\td-' not in code
+    assert '\\def\\tdb{b}' in code and '\\ifx#3\\tdb ' in code
+    i = code.index('\\def\\tdfsize{}%')
+    tail = code[i:]
+    assert tail.index('\\ifx\\tdfsize\\empty\n') < tail.index('Heading-1')
+    assert tail.count('tdprobechap') >= 2
