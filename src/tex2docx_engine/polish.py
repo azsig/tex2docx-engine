@@ -242,6 +242,54 @@ def run(SRC, DST, FONT='Times New Roman'):
         if not has_twocol:
             return xml_doc, False
 
+        # Ekstrak pgSz/pgMar dari <w:sectPr> utama agar ukuran halaman utuh
+        sect_all = list(re.finditer(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', xml_doc, re.S))
+        pg_sz = '<w:pgSz w:w="12240" w:h="15840"/>'
+        pg_mar = ('<w:pgMar w:top="1080" w:right="900" w:bottom="1440" '
+                  'w:left="900" w:header="720" w:footer="720" w:gutter="0"/>')
+        for sm in reversed(sect_all):
+            msz = re.search(r'<w:pgSz\b[^>]*/>', sm.group(0))
+            mmar = re.search(r'<w:pgMar\b[^>]*/>', sm.group(0))
+            if msz:
+                pg_sz = msz.group(0)
+            if mmar:
+                pg_mar = mmar.group(0)
+            if msz or mmar:
+                break
+
+        # 1. Hapus section break per-figure/table bawaan LibreOffice (<text:section>)
+        #    sebelum menghitung posisi insert_before agar tidak memutus area 2 kolom
+        #    menjadi 1 kolom.
+        xml_doc = re.sub(
+            r'<w:p\b[^>]*>\s*<w:pPr>\s*<w:sectPr\b[^>]*>(?:(?!</w:sectPr>).)*?</w:sectPr>\s*</w:pPr>\s*</w:p>',
+            '', xml_doc, flags=re.S)
+
+        # 2. Lepas field wrapper BIBLIOGRAPHY agar References tetap mengalir 2 kolom
+        if 'BIBLIOGRAPHY' in xml_doc:
+            xml_doc, n_bib = re.subn(
+                r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*begin[^>]*/></w:r>\s*'
+                r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:instrText[^>]*>\s*BIBLIOGRAPHY\s*</w:instrText></w:r>\s*'
+                r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*separate[^>]*/></w:r>',
+                '', xml_doc, flags=re.S)
+            if n_bib:
+                xml_doc = re.sub(
+                    r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*end[^>]*/></w:r>',
+                    '', xml_doc, flags=re.S)
+
+        # Hitung ulang split_pos setelah pembersihan sectPr figure/table
+        split_pos = None
+        for m in bm_rx.finditer(xml_doc):
+            is_doc = m.group(2) if m.group(1) is not None else m.group(5)
+            ncols = int(m.group(3) if m.group(1) is not None else m.group(6))
+            if ncols >= 2 and not is_doc:
+                split_pos = m.start()
+                break
+        if split_pos is None:
+            for m in cm_rx.finditer(xml_doc):
+                if int(m.group(2)) >= 2 and not m.group(1):
+                    split_pos = m.start()
+                    break
+
         # Tentukan indeks awal paragraf pertama bagian 2 kolom
         para_rx = re.compile(r'<w:p\b[^>]*?(?:/>|>.*?</w:p>)', re.S)
         insert_before = None
@@ -266,19 +314,6 @@ def run(SRC, DST, FONT='Times New Roman'):
                         or re.match(r'^(?:abstract|intisari)\b', txt_p, re.I)):
                     insert_before = pm.start()
                     break
-
-        # Ekstrak pgSz/pgMar dari <w:sectPr> utama agar ukuran halaman utuh
-        sect_m = re.search(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', xml_doc, re.S)
-        pg_sz = '<w:pgSz w:w="12240" w:h="15840"/>'
-        pg_mar = ('<w:pgMar w:top="1080" w:right="900" w:bottom="1440" '
-                  'w:left="900" w:header="720" w:footer="720" w:gutter="0"/>')
-        if sect_m:
-            msz = re.search(r'<w:pgSz\b[^>]*/>', sect_m.group(0))
-            mmar = re.search(r'<w:pgMar\b[^>]*/>', sect_m.group(0))
-            if msz:
-                pg_sz = msz.group(0)
-            if mmar:
-                pg_mar = mmar.group(0)
 
         # Sisipkan section break 1-kolom tepat sebelum awal area 2 kolom
         if insert_before is not None:

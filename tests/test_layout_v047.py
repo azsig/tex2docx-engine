@@ -373,6 +373,51 @@ def test_twocolumn_fix_odt_bookmark_dan_polish_sectpr(tmp_path):
     assert out.index('Author Name') < out.index('<w:p><w:pPr><w:sectPr>') < out.index('Abstract')
 
 
+def test_twocolumn_hapus_sectpr_figure_dan_field_bibliography(tmp_path):
+    r"""Section break bawaan LibreOffice dari <text:section> figure/table
+    (<w:p><w:pPr><w:sectPr><w:footnotePr>...) serta field wrapper BIBLIOGRAPHY
+    wajib dibersihkan agar seluruh isi jurnal + References mengalir 2 kolom."""
+    docx_xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>'
+        '<w:p><w:bookmarkStart w:id="0" w:name="t2ddoccols_2_240"/>'
+        '<w:bookmarkEnd w:id="0"/><w:r><w:t>Judul Jurnal IEEE</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>Author Name</w:t></w:r></w:p>'
+        '<w:p><w:bookmarkStart w:id="1" w:name="t2dcols_2_240"/>'
+        '<w:bookmarkEnd w:id="1"/><w:r><w:t>Abstract—Isi abstrak.</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>Fig. 1. Architecture</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:sectPr><w:footnotePr><w:numFmt w:val="decimal"/></w:footnotePr>'
+        '<w:type w:val="nextPage"/><w:cols w:space="720"/></w:sectPr></w:pPr></w:p>'
+        '<w:p><w:r><w:t>II. Methodology</w:t></w:r></w:p>'
+        '<w:p>'
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> BIBLIOGRAPHY </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        '<w:r><w:t>[1] Author, Paper Title, 2025.</w:t></w:r>'
+        '</w:p>'
+        '<w:p><w:r><w:t>[2] Second Reference, 2026.</w:t></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+        '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
+        '<w:pgMar w:top="1080" w:right="900" w:bottom="1440" w:left="900"/>'
+        '<w:cols w:space="720"/></w:sectPr>'
+        '</w:body></w:document>'
+    )
+    src = tmp_path / 'in.docx'
+    with zipfile.ZipFile(src, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('word/document.xml', docx_xml)
+        z.writestr('word/_rels/document.xml.rels',
+                   '<?xml version="1.0"?><Relationships/>')
+        z.writestr('word/styles.xml', '<?xml version="1.0"?><w:styles/>')
+    dst = str(tmp_path / 'out.docx')
+    pkg.polish.run(str(src), dst)
+    out = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
+    # Hanya tinggal 2 <w:sectPr>: 1 untuk header 1-kolom setelah Author, 1 di akhir <w:body>
+    assert out.count('<w:sectPr>') == 2
+    assert 'w:val="nextPage"' not in out
+    assert 'BIBLIOGRAPHY' not in out
+    assert '[1] Author, Paper Title, 2025.' in out
+    assert '[2] Second Reference, 2026.' in out
+
+
 def test_typography_jurnal_tanpa_bab_i_menata_isi(tmp_path):
     r"""Jurnal class article/elsarticle/IEEEtran tanpa 'BAB I' (mulai dari
     Heading2 \section): paragraf badan harus ditata sebagai isi BAB (indent +
