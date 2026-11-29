@@ -117,6 +117,7 @@ def run(SRC, DST, FONT='Times New Roman'):
     # vAlign center — kolom kiri kosong penyeimbang agar rumus tepat di
     # tengah halaman seperti \begin{equation} LaTeX.
     W_SIDE, W_MID = 1088, 6894
+    PCT_SIDE, PCT_MID = 600, 3800
 
     def _build_3col_eq_table(formula_inner, num_inner):
         return (
@@ -133,15 +134,15 @@ def run(SRC, DST, FONT='Times New Roman'):
             f'<w:tblGrid><w:gridCol w:w="{W_SIDE}"/>'
             f'<w:gridCol w:w="{W_MID}"/><w:gridCol w:w="{W_SIDE}"/></w:tblGrid>'
             '<w:tr>'
-            f'<w:tc><w:tcPr><w:tcW w:w="{W_SIDE}" w:type="dxa"/>'
+            f'<w:tc><w:tcPr><w:tcW w:w="{PCT_SIDE}" w:type="pct"/>'
             '<w:tcBorders/><w:vAlign w:val="center"/></w:tcPr>'
             '<w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr></w:p></w:tc>'
-            f'<w:tc><w:tcPr><w:tcW w:w="{W_MID}" w:type="dxa"/>'
+            f'<w:tc><w:tcPr><w:tcW w:w="{PCT_MID}" w:type="pct"/>'
             '<w:tcBorders/><w:vAlign w:val="center"/></w:tcPr>'
             '<w:p><w:pPr><w:pStyle w:val="Equp"/>'
             '<w:spacing w:before="60" w:after="60"/><w:jc w:val="center"/></w:pPr>'
             f'{formula_inner}</w:p></w:tc>'
-            f'<w:tc><w:tcPr><w:tcW w:w="{W_SIDE}" w:type="dxa"/>'
+            f'<w:tc><w:tcPr><w:tcW w:w="{PCT_SIDE}" w:type="pct"/>'
             '<w:tcBorders/><w:vAlign w:val="center"/></w:tcPr>'
             '<w:p><w:pPr><w:pStyle w:val="Equnump"/>'
             '<w:spacing w:before="60" w:after="60"/><w:jc w:val="end"/></w:pPr>'
@@ -197,6 +198,127 @@ def run(SRC, DST, FONT='Times New Roman'):
     if n_eqtbl_up[0] or n_eqwrap[0]:
         log.append(f'persamaan dinormalisasi  : {n_eqtbl_up[0]} tabel 2->3 '
                    f'kolom, {n_eqwrap[0]} paragraf dirangkum tabel')
+
+    # ---------- 5. tata letak 2 kolom (IEEEtran / twocolumn) ----------
+    # fix_odt meneruskan marker <!--t2d(doc)?cols:2,w=...,sep=...--> dari
+    # t2dcfg sebagai bookmark ODF -> <w:bookmarkStart w:name="t2d(doc)?cols_2_SEP"/>
+    # di DOCX. Bagian judul/penulis (\maketitle) tetap 1 kolom di atas halaman 1,
+    # diikuti continuous section break lalu badan jurnal 2 kolom.
+    def _apply_twocol_layout(xml_doc):
+        bm_rx = re.compile(
+            r'<w:bookmarkStart\b[^>]*\bw:id="([^"]+)"[^>]*'
+            r'\bw:name="t2d(doc)?cols_(\d+)(?:_(\d+))?"[^>]*/>'
+            r'|<w:bookmarkStart\b[^>]*\bw:name="t2d(doc)?cols_(\d+)(?:_(\d+))?"[^>]*'
+            r'\bw:id="([^"]+)"[^>]*/>')
+        cm_rx = re.compile(
+            r'<!--\s*t2d(doc)?cols:(\d+),w=[\d.]+pt,sep=([\d.]+)pt\s*-->')
+        has_twocol = False
+        sep_dxa = 240
+        split_pos = None
+        bm_ids = set()
+
+        for m in bm_rx.finditer(xml_doc):
+            if m.group(1) is not None:
+                bid, is_doc, ncols, sep_s = m.group(1), m.group(2), int(m.group(3)), m.group(4)
+            else:
+                is_doc, ncols, sep_s, bid = m.group(5), int(m.group(6)), m.group(7), m.group(8)
+            bm_ids.add(bid)
+            if ncols >= 2:
+                has_twocol = True
+                if sep_s and int(sep_s) > 0:
+                    sep_dxa = int(sep_s)
+                if not is_doc and split_pos is None:
+                    split_pos = m.start()
+
+        for m in cm_rx.finditer(xml_doc):
+            is_doc, ncols, sep_pt = m.group(1), int(m.group(2)), float(m.group(3))
+            if ncols >= 2:
+                has_twocol = True
+                if sep_pt > 0:
+                    sep_dxa = int(round(sep_pt * 20))
+                if not is_doc and split_pos is None:
+                    split_pos = m.start()
+
+        if not has_twocol:
+            return xml_doc, False
+
+        # Tentukan indeks awal paragraf pertama bagian 2 kolom
+        para_rx = re.compile(r'<w:p\b[^>]*?(?:/>|>.*?</w:p>)', re.S)
+        insert_before = None
+        if split_pos is not None:
+            for pm in para_rx.finditer(xml_doc):
+                if pm.start() <= split_pos < pm.end():
+                    insert_before = pm.start()
+                    break
+                if pm.start() > split_pos:
+                    insert_before = pm.start()
+                    break
+        if insert_before is None:
+            # Fallback: bila hanya doccols (tanpa \maketitle), cari Abstract
+            # atau Heading2 pertama setelah >= 1 paragraf judul/penulis.
+            paras = list(para_rx.finditer(xml_doc))
+            for idx, pm in enumerate(paras):
+                if idx == 0:
+                    continue
+                raw_p = pm.group(0)
+                txt_p = re.sub(r'<[^>]+>', '', raw_p).strip()
+                if (re.search(r'<w:pStyle w:val="[^"]*[Hh]eading-?2"', raw_p)
+                        or re.match(r'^(?:abstract|intisari)\b', txt_p, re.I)):
+                    insert_before = pm.start()
+                    break
+
+        # Ekstrak pgSz/pgMar dari <w:sectPr> utama agar ukuran halaman utuh
+        sect_m = re.search(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', xml_doc, re.S)
+        pg_sz = '<w:pgSz w:w="12240" w:h="15840"/>'
+        pg_mar = ('<w:pgMar w:top="1080" w:right="900" w:bottom="1440" '
+                  'w:left="900" w:header="720" w:footer="720" w:gutter="0"/>')
+        if sect_m:
+            msz = re.search(r'<w:pgSz\b[^>]*/>', sect_m.group(0))
+            mmar = re.search(r'<w:pgMar\b[^>]*/>', sect_m.group(0))
+            if msz:
+                pg_sz = msz.group(0)
+            if mmar:
+                pg_mar = mmar.group(0)
+
+        # Sisipkan section break 1-kolom tepat sebelum awal area 2 kolom
+        if insert_before is not None:
+            head_sect = (
+                f'<w:p><w:pPr><w:sectPr>{pg_sz}{pg_mar}'
+                '<w:cols w:space="720"/></w:sectPr></w:pPr></w:p>'
+            )
+            xml_doc = xml_doc[:insert_before] + head_sect + xml_doc[insert_before:]
+
+        # Bersihkan bookmark & komentar marker sementara
+        xml_doc = bm_rx.sub('', xml_doc)
+        if bm_ids:
+            for bid in bm_ids:
+                xml_doc = re.sub(
+                    rf'<w:bookmarkEnd\b[^>]*\bw:id="{re.escape(bid)}"[^>]*/>',
+                    '', xml_doc)
+        xml_doc = cm_rx.sub('', xml_doc)
+
+        # Pasang <w:type w:val="continuous"/> + <w:cols w:num="2" w:space="..."/>
+        # pada <w:sectPr> utama di akhir <w:body>
+        sect_matches = list(re.finditer(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', xml_doc, re.S))
+        if sect_matches:
+            last_s = sect_matches[-1]
+            s_xml = last_s.group(0)
+            s_xml = re.sub(r'<w:type\b[^>]*/>', '', s_xml)
+            s_xml = re.sub(r'<w:cols\b[^>]*(?:/>|>.*?</w:cols>)', '', s_xml, flags=re.S)
+            cols_el = f'<w:type w:val="continuous"/><w:cols w:num="2" w:space="{sep_dxa}"/>'
+            s_xml = s_xml.replace('</w:sectPr>', cols_el + '</w:sectPr>', 1)
+            xml_doc = xml_doc[:last_s.start()] + s_xml + xml_doc[last_s.end():]
+        else:
+            body_sect = (
+                f'<w:sectPr><w:type w:val="continuous"/>{pg_sz}{pg_mar}'
+                f'<w:cols w:num="2" w:space="{sep_dxa}"/></w:sectPr>'
+            )
+            xml_doc = xml_doc.replace('</w:body>', body_sect + '</w:body>', 1)
+        return xml_doc, True
+
+    doc, applied_2col = _apply_twocol_layout(doc)
+    if applied_2col:
+        log.append('tata letak 2 kolom       : continuous section break + <w:cols w:num="2"/>')
 
     data['word/document.xml'] = doc.encode('utf-8')
     data['word/styles.xml'] = styles.encode('utf-8')

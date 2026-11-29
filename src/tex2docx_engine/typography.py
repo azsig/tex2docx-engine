@@ -360,6 +360,19 @@ def run(SRC, DST, BASE, TOCBASE):
 
     i_bab1 = next((k for k in pidx()
                    if ptext(segs[k][1]).startswith('BAB I') and not in_protected(k)), None)
+    if i_bab1 is None:
+        # Kelas jurnal/article (elsarticle, IEEEtran, article): tanpa \chapter
+        # / 'BAB I' — awal isi dimulai dari \section (Heading2) atau Heading1
+        # non-front-matter pertama.
+        i_bab1 = next((
+            k for k in pidx()
+            if not in_protected(k)
+            and re.search(r'<w:pStyle w:val="[^"]*[Hh]eading-?[12]"', segs[k][1])
+            and ptext(segs[k][1]) not in TOC_HEADS
+            and re.sub(r'[\s\W]+', '', ptext(segs[k][1])).lower() not in front0
+            and not re.fullmatch(r'(?:abstract|intisari|abstrak|ringkasan)',
+                                 ptext(segs[k][1]).strip().rstrip(':'), re.I)
+        ), None)
 
     def upsert_ppr(raw, additions):
         """Sisipkan elemen pPr dengan urutan schema valid; ganti bila sudah ada."""
@@ -444,7 +457,11 @@ def run(SRC, DST, BASE, TOCBASE):
         else:
             # ----- front matter: per section -----
             tn2 = re.sub(r'[\s\W]+', '', t).lower()
-            if tn2 in front0 or t.startswith('BAB '):
+            if (tn2 in front0 or t.startswith('BAB ')
+                    or (len(t) < 40 and PROSE_RE.search(t)
+                        and (heading_para or re.fullmatch(
+                            r'(?:abstract|intisari|abstrak|ringkasan|kata\s+pengantar|prakata|foreword)',
+                            t.strip().rstrip(':'), re.I)))):
                 sec_prose = bool(PROSE_RE.search(t))
                 continue
             if in_protected(k) or k in generated:

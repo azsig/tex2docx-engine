@@ -270,3 +270,188 @@ def test_t2dcfg_nama_makro_huruf_saja_dan_fallback_chapter():
     tail = code[i:]
     assert tail.index('\\ifx\\tdfsize\\empty\n') < tail.index('Heading-1')
     assert tail.count('tdprobechap') >= 2
+
+
+# ---------- v0.4.9: elsarticle, IEEEtran 2-kolom, EC-TFM hyphen, article body ----------
+
+def test_tfm_ec_bertanda_minus_dibuatkan(tmp_path):
+    r"""elsarticle memakai font EC ber-tanda minus: ecrm-1728, ecbx-1200,
+    ecti-1000 — harus terdeteksi dan dibuatkan style text-properties."""
+    content = (f'<office:document-content xmlns:office="{ODT_NS["office"]}" '
+               f'xmlns:text="{ODT_NS["text"]}" xmlns:style="{STYLE_NS}">'
+               '<office:body><office:text>'
+               '<text:p><text:span text:style-name="ecrm-1728">Title</text:span></text:p>'
+               '<text:p><text:span text:style-name="ecbx-1200">Bold</text:span></text:p>'
+               '<text:p><text:span text:style-name="ecti-1000">Italic</text:span></text:p>'
+               '</office:text></office:body></office:document-content>')
+    dst = str(tmp_path / 'out.odt')
+    pkg.fix_odt.run(_odt(tmp_path, content), dst)
+    root = ET.fromstring(_read_odt(dst))
+    made = {st.get(f'{{{STYLE_NS}}}name'): st.find(f'{{{STYLE_NS}}}text-properties')
+            for st in root.iter(f'{{{STYLE_NS}}}style')}
+    assert made['ecrm-1728'].get(f'{{{FO_NS}}}font-size') == '17.28pt'
+    assert made['ecbx-1200'].get(f'{{{FO_NS}}}font-weight') == 'bold'
+    assert made['ecbx-1200'].get(f'{{{FO_NS}}}font-size') == '12pt'
+    assert made['ecti-1000'].get(f'{{{FO_NS}}}font-style') == 'italic'
+    assert made['ecti-1000'].get(f'{{{FO_NS}}}font-size') == '10pt'
+
+
+def test_t2dcfg_elsarticle_dan_twocolumn():
+    from pathlib import Path
+    cfg = (Path(pkg.__file__).parent / 't2dcfg.cfg').read_text('utf-8')
+    assert '\\ifx\\elsauthors\\undefined\\else' in cfg
+    assert '\\def\\endfrontmatter{\\let\\hrule\\relax\\pprintMaketitle}' in cfg
+    assert '\\newif\\iftdtwocol' in cfg
+    assert '\\if@twocolumn' in cfg
+    assert '\\tdmark{cols:2,w=\\the\\tdcolw,sep=\\the\\tdcolsep}' in cfg
+    assert '\\tdmark{doccols:2,w=\\the\\tdcolw,sep=\\the\\tdcolsep}' in cfg
+
+
+def test_persamaan_3kolom_pakai_persentase_pct(tmp_path):
+    xml = (f'<?xml version="1.0"?><w:document xmlns:w="{W_NS}" '
+           f'xmlns:wp="x" xmlns:m="{M_NS}"><w:body>'
+           + EQ_2COL + '</w:body></w:document>')
+    src = tmp_path / 'in.docx'
+    with zipfile.ZipFile(src, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('word/document.xml', xml)
+        z.writestr('word/_rels/document.xml.rels',
+                   '<?xml version="1.0"?><Relationships/>')
+        z.writestr('word/styles.xml', '<?xml version="1.0"?><w:styles/>')
+    dst = str(tmp_path / 'out.docx')
+    pkg.polish.run(str(src), dst)
+    doc = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
+    assert '<w:tcW w:w="600" w:type="pct"/>' in doc
+    assert '<w:tcW w:w="3800" w:type="pct"/>' in doc
+    assert 'w:type="dxa"/>' not in re.sub(r'<w:tblCellMar>.*?</w:tblCellMar>', '', doc)
+
+
+def test_twocolumn_fix_odt_bookmark_dan_polish_sectpr(tmp_path):
+    r"""Marker <!--t2dcols:2,...--> di ODT diteruskan jadi bookmark oleh
+    fix_odt, lalu polish menyisipkan section break 1-kolom sebelum Abstract
+    dan memasang <w:cols w:num="2" w:space="240"/> di <w:sectPr> utama."""
+    content = (f'<office:document-content xmlns:office="{ODT_NS["office"]}" '
+               f'xmlns:text="{ODT_NS["text"]}" xmlns:style="{STYLE_NS}">'
+               '<office:body><office:text>'
+               '<!--t2ddoccols:2,w=252.0pt,sep=12.0pt-->'
+               '<text:p>Judul Jurnal IEEE</text:p>'
+               '<text:p>Author Name</text:p>'
+               '<!--t2dcols:2,w=252.0pt,sep=12.0pt-->'
+               '<text:p>Abstract—Isi abstrak jurnal.</text:p>'
+               '</office:text></office:body></office:document-content>')
+    dst_odt = str(tmp_path / 'out.odt')
+    pkg.fix_odt.run(_odt(tmp_path, content), dst_odt)
+    odt_xml = _read_odt(dst_odt)
+    assert 'text:name="t2dcols_2_240"' in odt_xml
+    assert 'text:name="t2ddoccols_2_240"' in odt_xml
+
+    # Simulasi hasil ekspor LibreOffice ODT -> DOCX dengan bookmark tersebut
+    docx_xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>'
+        '<w:p><w:bookmarkStart w:id="0" w:name="t2ddoccols_2_240"/>'
+        '<w:bookmarkEnd w:id="0"/><w:r><w:t>Judul Jurnal IEEE</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>Author Name</w:t></w:r></w:p>'
+        '<w:p><w:bookmarkStart w:id="1" w:name="t2dcols_2_240"/>'
+        '<w:bookmarkEnd w:id="1"/><w:r><w:t>Abstract—Isi abstrak.</w:t></w:r></w:p>'
+        '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
+        '<w:pgMar w:top="1080" w:right="900" w:bottom="1440" w:left="900"/>'
+        '<w:cols w:space="720"/></w:sectPr>'
+        '</w:body></w:document>'
+    )
+    src_docx = tmp_path / 'in.docx'
+    with zipfile.ZipFile(src_docx, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('word/document.xml', docx_xml)
+        z.writestr('word/_rels/document.xml.rels',
+                   '<?xml version="1.0"?><Relationships/>')
+        z.writestr('word/styles.xml', '<?xml version="1.0"?><w:styles/>')
+    dst_docx = str(tmp_path / 'out.docx')
+    pkg.polish.run(str(src_docx), dst_docx)
+    out = zipfile.ZipFile(dst_docx).read('word/document.xml').decode('utf-8')
+    assert 't2dcols_2_240' not in out
+    assert 't2ddoccols_2_240' not in out
+    assert '<w:type w:val="continuous"/><w:cols w:num="2" w:space="240"/>' in out
+    # section break 1-kolom berada sebelum Abstract dan setelah Author Name
+    assert out.index('Author Name') < out.index('<w:p><w:pPr><w:sectPr>') < out.index('Abstract')
+
+
+def test_typography_jurnal_tanpa_bab_i_menata_isi(tmp_path):
+    r"""Jurnal class article/elsarticle/IEEEtran tanpa 'BAB I' (mulai dari
+    Heading2 \section): paragraf badan harus ditata sebagai isi BAB (indent +
+    1.5 spasi + justify), bukan front matter surat."""
+    xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>'
+        '<w:p><w:r><w:t>Paper Title</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>Abstract</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>This is a long abstract paragraph exceeding sixty '
+        'characters so that it is formatted as prose instead of letter.</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>'
+        '<w:r><w:t>1. Introduction</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>This is a long introduction paragraph exceeding sixty '
+        'characters that must receive body indentation and justify.</w:t></w:r></w:p>'
+        '</w:body></w:document>'
+    )
+    src = tmp_path / 'in.docx'
+    with zipfile.ZipFile(src, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('word/document.xml', xml)
+    dst = str(tmp_path / 'out.docx')
+    pkg.typography.run(str(src), dst, str(tmp_path), 'main')
+    doc = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
+    paras = re.findall(r'<w:p\b[^>]*?(?:/>|>.*?</w:p>)', doc, re.S)
+    abs_p = next(p for p in paras if 'long abstract paragraph' in p)
+    intro_p = next(p for p in paras if 'long introduction paragraph' in p)
+    assert 'w:firstLine="720"' in abs_p and 'w:line="360"' in abs_p
+    assert 'w:firstLine="720"' in intro_p and '<w:jc w:val="both"/>' in intro_p
+
+
+def test_graft_twocolumn_tidak_tanam_pagebreak_dan_tidak_salah_center(tmp_path, monkeypatch):
+    r"""Pada DOCX 2 kolom (<w:cols w:num="2"), graft tidak boleh menanam
+    <w:pageBreakBefore/> di area 2 kolom dan tidak boleh mem-center baris
+    kolom kiri yang y-nya sejajar dengan kolom kanan."""
+    docx_xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>'
+        '<w:p><w:r><w:t>IEEE Journal Paper Title</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:sectPr><w:cols w:space="720"/></w:sectPr></w:pPr></w:p>'
+        '<w:p><w:r><w:t>Optical shadow asymmetry illuminances left column text</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>Second page paragraph inside two column body</w:t></w:r></w:p>'
+        '<w:sectPr><w:type w:val="continuous"/><w:cols w:num="2" w:space="240"/></w:sectPr>'
+        '</w:body></w:document>'
+    )
+    src = tmp_path / 'in.docx'
+    with zipfile.ZipFile(src, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('word/document.xml', docx_xml)
+    dst = str(tmp_path / 'out.docx')
+
+    class _Res:
+        def __init__(self, stdout):
+            self.stdout = stdout
+            self.returncode = 0
+
+    def fake_run(cmd, **kw):
+        if '-layout' in cmd:
+            return _Res(
+                'IEEE Journal Paper Title\n'
+                'Optical shadow asymmetry illuminances left column text\n'
+                '\f'
+                'Second page paragraph inside two column body\n'
+            )
+        if '-bbox' in cmd:
+            return _Res(
+                '<doc>'
+                '<page width="612" height="792">'
+                '<word xMin="180" yMin="50" xMax="432" yMax="64">IEEE Journal Paper Title</word>'
+                '<word xMin="50" yMin="120" xMax="280" yMax="132">Optical shadow asymmetry illuminances left column text</word>'
+                '<word xMin="330" yMin="120" xMax="560" yMax="132">Right column text aligned</word>'
+                '</page>'
+                '<page width="612" height="792">'
+                '<word xMin="50" yMin="80" xMax="280" yMax="92">Second page paragraph inside two column body</word>'
+                '</page>'
+                '</doc>'
+            )
+        raise FileNotFoundError('pdftohtml not needed')
+
+    monkeypatch.setattr(pkg.graft.subprocess, 'run', fake_run)
+    pkg.graft.run(str(tmp_path / 'dummy.pdf'), str(src), dst)
+    out = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
+    assert '<w:pageBreakBefore/>' not in out
+    paras = re.findall(r'<w:p\b[^>]*?(?:/>|>.*?</w:p>)', out, re.S)
+    left_p = next(p for p in paras if 'Optical shadow asymmetry' in p)
+    assert 'w:val="center"' not in left_p

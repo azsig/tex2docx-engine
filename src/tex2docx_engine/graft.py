@@ -141,6 +141,7 @@ def run(PDF, SRC, DST, TOC=""):
     data = {n: zin.read(n) for n in zin.namelist()}
     zin.close()
     doc = data['word/document.xml'].decode('utf-8')
+    is_twocol = bool(re.search(r'<w:cols\b[^>]*\bw:num="[2-9]\d*"', doc))
 
     para_re = re.compile(r'<w:p\b[^>]*?(?:/>|>.*?</w:p>)', re.S)
     segs, last = [], 0
@@ -158,6 +159,14 @@ def run(PDF, SRC, DST, TOC=""):
     idxs = [i for i, (k, _) in enumerate(segs) if k == 'para']
     para_texts = {i: norm(ptext_raw(segs[i][1])) for i in idxs}
     para_raw = {i: ptext_raw(segs[i][1]).strip() for i in idxs}
+    # Pada dokumen 2 kolom (IEEEtran dsb.), paragraf berisi <w:sectPr>
+    # memisahkan bagian header 1-kolom (judul/penulis) dari area 2-kolom.
+    twocol_start_j = None
+    if is_twocol:
+        twocol_start_j = next(
+            (j for j, seg_i in enumerate(idxs) if '<w:sectPr' in segs[seg_i][1]),
+            0,
+        )
 
     # judul section dari .toc → satu-satunya paragraf yang boleh dilewati walk-back
     def clean_title(t):
@@ -246,6 +255,11 @@ def run(PDF, SRC, DST, TOC=""):
             missed.append(page)
             continue
         floors[page] = target    # awal halaman P — ikatan bawah kursor vgap
+        if is_twocol and (twocol_start_j is None or target >= twocol_start_j):
+            # Area 2 kolom: biarkan Word mengalirkan teks kolom kiri -> kanan
+            # dan halaman berikutnya otomatis tanpa <w:pageBreakBefore/>.
+            cursor = target
+            continue
         tn = para_texts[idxs[target]]
         if (anchor and tn.startswith(anchor)) or (use2 and tn.startswith(anchor2)):
             attach(target)                     # batas = awal paragraf → persis
@@ -267,19 +281,10 @@ def run(PDF, SRC, DST, TOC=""):
     # bebas skala. Dipakai juga oracle jarak vertikal (bagian 5).
     bbox = subprocess.run(['pdftotext', '-bbox', PDF, '-'],
                           capture_output=True, text=True, check=True).stdout
-    bpages, page_w = [], []
-    for chunk in re.split(r'<page ', bbox)[1:]:
-        page_w.append(float(re.match(r'width="([\d.]+)"', chunk).group(1)))
-        ws = re.findall(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" '
-                        r'yMax="([\d.]+)">([^<]*)</word>', chunk)
-        # Baris = kata dengan overlap vertikal >= 40% tinggi yang lebih pendek.
-        # (Ambang selisih-y tetap menghancurkan baris ber-font campur: kata italic
-        # di tengah teks regular punya yMin beda ~3.5pt dan terlempar jadi 'baris'
-        # sendiri — menimbulkan lubang gap palsu di tengah paragraf.)
-        words = sorted(((float(a), float(b), float(c), float(d), e)
-                        for a, b, c, d, e in ws), key=lambda t: (t[1], t[0]))
+    def _group_words_to_lines(word_list):
+        """Kelompokkan kata (x0, y0, x1, y1, w) ke baris berdasar overlap-y >= 40%."""
         lines = []
-        for x0, y0, x1, y1, w in words:
+        for x0, y0, x1, y1, w in sorted(word_list, key=lambda t: (t[1], t[0])):
             if lines:
                 L = lines[-1]
                 ov = min(L['y1'], y1) - max(L['y0'], y0)
@@ -289,11 +294,47 @@ def run(PDF, SRC, DST, TOC=""):
                     L['y1'] = max(L['y1'], y1)
                     continue
             lines.append({'y0': y0, 'y1': y1, 'words': [(x0, x1, w)]})
-        for L in lines:                       # urut baca + gap antar-kata nyata
+        for L in lines:
             wsx = sorted(L['words'])
             L['x0'], L['x1'] = wsx[0][0], wsx[-1][1]
             L['t'] = ' '.join(w for _, _, w in wsx)
             L['gap'] = max((b[0] - a[1] for a, b in zip(wsx, wsx[1:])), default=0.0)
+        return lines
+
+    bpages, page_w = [], []
+    for chunk in re.split(r'<page ', bbox)[1:]:
+        pw_cur = float(re.match(r'width="([\d.]+)"', chunk).group(1))
+        page_w.append(pw_cur)
+        ws = re.findall(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" '
+                        r'yMax="([\d.]+)">([^<]*)</word>', chunk)
+        # Baris = kata dengan overlap vertikal >= 40% tinggi yang lebih pendek.
+        # (Ambang selisih-y tetap menghancurkan baris ber-font campur: kata italic
+        # di tengah teks regular punya yMin beda ~3.5pt dan terlempar jadi 'baris'
+        # sendiri — menimbulkan lubang gap palsu di tengah paragraf.)
+        words = [(float(a), float(b), float(c), float(d), e) for a, b, c, d, e in ws]
+        if is_twocol:
+            # Dokumen 2 kolom: pisahkan header penuh (melintasi tengah halaman),
+            # kolom kiri (x1 <= mid_x + 6), dan kolom kanan (x0 >= mid_x - 6)
+            # agar kata kolom kiri & kanan pada y yang sama tidak tergabung jadi
+            # satu baris palsu selebar halaman.
+            mid_x = pw_cur / 2.0
+            raw_lines = _group_words_to_lines(words)
+            span_y_max = -1.0
+            for L in raw_lines:
+                # Baris header penuh: ada kata yang melintasi mid_x atau lebar
+                # tanpa celah gutter lebar (mis. judul/author di atas hal. 1)
+                crosses = any(a < mid_x < b for a, b, _ in L['words'])
+                if crosses and L['gap'] < 25:
+                    span_y_max = max(span_y_max, L['y1'])
+            top_w = [w for w in words if w[3] <= span_y_max + 2] if span_y_max > 0 else []
+            rest_w = [w for w in words if w[3] > span_y_max + 2] if span_y_max > 0 else words
+            left_w = [w for w in rest_w if (w[0] + w[2]) / 2.0 < mid_x]
+            right_w = [w for w in rest_w if (w[0] + w[2]) / 2.0 >= mid_x]
+            lines = (_group_words_to_lines(top_w)
+                     + _group_words_to_lines(left_w)
+                     + _group_words_to_lines(right_w))
+        else:
+            lines = _group_words_to_lines(words)
         bpages.append(lines)
 
     # FONT oracle (pdftohtml -xml): weight bold ada di NAMA PostScript font yang
@@ -505,6 +546,10 @@ def run(PDF, SRC, DST, TOC=""):
                     if tgt is not None:
                         break
                 if tgt is None:
+                    continue
+                if is_twocol and (twocol_start_j is None or tgt >= twocol_start_j):
+                    # Di area 2 kolom, matikan alignment oracle lintas-halaman
+                    # penuh agar teks kolom kiri/kanan tidak salah dikira center.
                     continue
                 # make4ht memetakan \chapter ke paragraf bernomor (numPr) — pada
                 # judul itu murni artefak struktur; buang agar bisa ditanam jc

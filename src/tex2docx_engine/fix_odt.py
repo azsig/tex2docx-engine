@@ -74,7 +74,8 @@ CONTAINER_TAGS = {f'{{{TEXT_NS}}}section', f'{{{TEXT_NS}}}table-of-content',
 RE_VS = re.compile(r't2dvs:(-?[\d.]+)pt')
 RE_ALIGN = re.compile(r't2dalign:(center|left|right|end)')
 RE_BRK = re.compile(r't2dbrk')
-RE_T2D_ANY = re.compile(r't2d(vs|align|brk)')
+RE_COLS = re.compile(r't2d(doc)?cols:(\d+),w=([\d.]+)pt,sep=([\d.]+)pt')
+RE_T2D_ANY = re.compile(r't2d(vs|align|brk|cols|doccols)')
 RE_T2D_BYTES = re.compile(rb'<!--\s*t2d[^>]*-->')
 # </text:p> LIAR tepat setelah penutup kontainer daftar (paragraf ODF tak
 # pernah MEMBAWA index-body/bibliography/list — tutup-p setelahnya pasti
@@ -482,7 +483,7 @@ RE_TFM_SPAN = re.compile(
     r'lmr|lmss|lmtt|ec|ntx|qtm|qhv|qcr)'
     r'([a-z]*?)'
     r'(?:8[tcr]|7t|6t)?'
-    r'(?:(\d+))?'
+    r'(?:-?(\d+))?'
     r'(?:-(?:x-x-(\d+))?)?$')
 
 
@@ -628,6 +629,7 @@ def run(SRC, DST):
     close_after = set()   # id(text:p/h) — align:end trailing: blok ini terakhir scope
     trailing_vs = {}      # id(blok) -> [pt] pending utk blok berikutnya
     trailing_brk = set()  # id() blok yang diakhiri <!--t2dbrk-->
+    trailing_cols = {}    # id(blok) -> [(kind, ncols, sep_dxa)] utk blok berikutnya
     # text:p yang isinya HANYA marker: HCode di vmode memang melahirkan
     # paragraf kosong pembawa komentar (skripsi uji: +300 paragraf hampa).
     # Paragraf ini transparan — markernya masuk state machine pass B,
@@ -694,6 +696,16 @@ def run(SRC, DST):
                     trailing_brk.add(id(block))
             else:
                 stats['drop_inline'] += 1
+        elif RE_COLS.search(txt):
+            mc = RE_COLS.search(txt)
+            ckind = 'doccols' if mc.group(1) else 'cols'
+            cval = (ckind, int(mc.group(2)), int(round(float(mc.group(4)) * 20)))
+            if is_head and blk_ok:
+                leading.setdefault(id(block), []).append(('cols', cval))
+            elif is_tail and blk_ok:
+                trailing_cols.setdefault(id(block), []).append(cval)
+            else:
+                leading.setdefault(id(block), []).append(('cols', cval))
         _remove_keep_tail(par, node)
 
     # ---- pass B: state machine atas isi <office:text>, REKURSIF ----
@@ -706,9 +718,24 @@ def run(SRC, DST):
     # \vspace dokumen nyata hidup DI DALAM environment tersebut — tanpa
     # rekursi markernya mati semua (skripsi uji: align=0, margin=7).
     # Marker sebelum blok konten PERTAMA dibuang: halaman 1 sudah mulai.
-    state = {'vs': [], 'align': None, 'brk': False, 'seen': False}
+    state = {'vs': [], 'align': None, 'brk': False, 'seen': False, 'cols': []}
     CELL_TAG = f'{{{TABLE_NS}}}table-cell'
     LIST_ITEM_TAG = f'{{{TEXT_NS}}}list-item'
+    BOOKMARK_TAG = f'{{{TEXT_NS}}}bookmark'
+
+    def _plant_col_bookmarks(tgt, items):
+        """Tanam <text:bookmark text:name="t2d(doc)?cols_N_SEP"/> di awal `tgt`
+        agar bertahan melewati ekspor LibreOffice ODT->DOCX untuk dibaca polish."""
+        if tgt is None or not items:
+            return
+        for ckind, ncols, sep_dxa in items:
+            bm = ET.Element(BOOKMARK_TAG, {
+                f'{{{TEXT_NS}}}name': f't2d{ckind}_{ncols}_{sep_dxa}',
+            })
+            if tgt.text:
+                bm.tail = tgt.text
+                tgt.text = None
+            tgt.insert(0, bm)
 
     def target_of(el):
         """text:list tak menerima style paragraf — sasaran paragraf pertama."""
@@ -731,6 +758,8 @@ def run(SRC, DST):
         props = {}
         vs_vals = list(state['vs']) + [v for k, v in leading.get(id(el), [])
                                        if k == 'vs']
+        col_vals = list(state['cols']) + [v for k, v in leading.get(id(el), [])
+                                          if k == 'cols']
         blk_align = None
         for k, v in leading.get(id(el), []):
             if k == 'align':
@@ -760,8 +789,10 @@ def run(SRC, DST):
             stats['align'] += 1
         if tgt is not None:
             reg.apply(tgt, props)
+            _plant_col_bookmarks(tgt, col_vals)
         state['vs'] = []
         state['brk'] = False
+        state['cols'] = []
         # transisi scope dari marker TRAILING blok ini (berlaku blok berikut)
         if id(el) in open_scope:
             state['align'] = open_scope[id(el)]
@@ -780,8 +811,11 @@ def run(SRC, DST):
                 state['align'] = None
             elif k == 'brk':
                 state['brk'] = True
+            elif k == 'cols':
+                state['cols'].append(v)
         trailing_vs.pop(id(el), None)
         trailing_brk.discard(id(el))
+        trailing_cols.pop(id(el), None)
         open_scope.pop(id(el), None)
         close_after.discard(id(el))
         _remove_keep_tail(container, el)
@@ -803,6 +837,12 @@ def run(SRC, DST):
                     continue
                 if RE_BRK.search(txt):
                     state['brk'] = True
+                    continue
+                m = RE_COLS.search(txt)
+                if m:
+                    ckind = 'doccols' if m.group(1) else 'cols'
+                    state['cols'].append(
+                        (ckind, int(m.group(2)), int(round(float(m.group(4)) * 20))))
                 continue
             if el.tag in CONTENT_TAGS:
                 if id(el) in marker_only:
@@ -816,6 +856,8 @@ def run(SRC, DST):
                     if id(el) in trailing_brk:
                         state['brk'] = True
                         trailing_brk.discard(id(el))
+                    for cv in trailing_cols.pop(id(el), []):
+                        state['cols'].append(cv)
                 if el.tag == f'{{{TEXT_NS}}}list':
                     walk(el)   # marker di dalam item paragraf
                 continue
