@@ -3,8 +3,20 @@ pipeline — Orkestrator lengkap LaTeX -> DOCX.
 
     pdflatex (bila PDF belum ada)  ->  PDF oracle + file aux (.toc/.lot/.lof/.nls)
     make4ht -f odt -c t2dcfg       ->  konten + struktur + MARKER semantik native
+                                      + PROBE LAYOUT (<main>.t2dprobe: register
+                                      TeX asli — kertas/margin/kolom/baselineskip)
     fix_odt + LibreOffice          ->  DOCX mentah (marker sudah jadi style)
     polish -> typography -> graft  ->  DOCX final (paginasi dipanen dari PDF)
+
+PEMBAGIAN PERAN MODUL (tidak saling menimpa):
+- t2dcfg.cfg + fix_odt.py  = EKSTRAKSI (konten, marker semantik, probe TeX).
+- pipeline.py              = PEMANFAATAN data (probe diparse sekali, diteruskan).
+- polish.py                = SANITASI OOXML murni (mengonsumsi probe, tanpa
+                             mengukur; keputusan geometri = data TeX/fallback).
+- typography.py            = tipografi konstanta — FALLBACK saja saat probe
+                             tak ada (v0.5.1 akan turun pangkat penuh).
+- graft.py                 = ORACLE PDF: paginasi + apa yang hanya bisa diukur
+                             dari PDF; kebenaran visual tertinggi.
 
 Dua mode (default HIBRIDA):
 - pdf='auto'  : pdflatex + oracle jalan bila toolchain ada; spacing/perataan
@@ -438,6 +450,31 @@ def _make4ht_odt(workdir, main, mk, env, pdf_len=None):
         f'{last_tail}')
 
 
+def _load_layout_probe(workdir, main):
+    """Parse <main>.t2dprobe — register LaTeX asli yang dipancarkan t2dcfg di
+    \\begin{document} (satu key=value per baris). Ini SATU SUMBER DATA
+    geometri untuk semua lapisan post-processing (pembagian peran: t2dcfg
+    EKSTRAK, pipeline MEMANFAHKAN, polish/typography/graft MENGONSUMSI) —
+    nilai eksak dari kelas + geometry, bukan warisan default ODT/LibreOffice.
+    None bila file tak ada (jalur tanpa cfg, jobname berbeda) — konsumen
+    wajib punya fallback."""
+    path = os.path.join(workdir, f'{main}.t2dprobe')
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    probe = {}
+    for ln in lines:
+        if '=' not in ln:
+            continue
+        k, v = ln.split('=', 1)
+        k, v = k.strip(), v.strip()
+        if k and v:
+            probe[k] = v
+    return probe or None
+
+
 def _ensure_pdf(workdir, main, interaction='nonstopmode'):
     """PDF = oracle; butuh >= 2 run pdflatex agar .toc/.lot/.lof terisi.
     Bila ada .bib (dan .bbl belum ada), jalankan bibtex di antaranya.
@@ -520,6 +557,17 @@ def _convert(workdir, main, out, font, tmp, keep, pdf='auto',
     env = _make4ht_env(workdir, tmp, interaction, env)
     odt = _make4ht_odt(workdir, main, mk, env, pdf_len=pdf_len)
 
+    # probe layout TeX (register asli) — satu sumber data utk lapisan bawah
+    probe = _load_layout_probe(workdir, main)
+    if probe:
+        print(f'[pipeline] probe layout TeX: {len(probe)} register '
+              f'(paperwidth={probe.get("paperwidth")}, '
+              f'textwidth={probe.get("textwidth")}, '
+              f'twocolumn={probe.get("twocolumn")})')
+    else:
+        print('[pipeline] probe layout TeX tidak ada — lapisan bawah memakai '
+              'fallback ekstraksi ODT/LO')
+
     # ---------- 2. perbaiki ODT + konversi ke DOCX via LibreOffice ----------
     odt_fixed = os.path.join(tmp, f'{main}_fixed.odt')
     fix_odt.run(odt, odt_fixed)
@@ -529,7 +577,7 @@ def _convert(workdir, main, out, font, tmp, keep, pdf='auto',
     # ---------- 3. tiga layer post-processing ----------
     p1 = os.path.join(tmp, 'p1.docx')
     p2 = os.path.join(tmp, 'p2.docx')
-    polish.run(raw, p1, font)
+    polish.run(raw, p1, font, probe=probe)
     typography.run(p1, p2, workdir, main)
     if not pdf_path:  # mode --no-pdf: akhiri di sini, tanpa graft
         shutil.copyfile(p2, out)

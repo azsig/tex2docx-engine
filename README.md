@@ -190,6 +190,33 @@ Remaining template knowledge is one constant (`TOC_HEADS`, the localized names
 of the list sections) — configurable, and the engine degrades gracefully
 (stale lists stay as-is) when it doesn't match.
 
+## Module roles & the TeX layout probe (v0.5.0)
+
+Layout decisions come from **measurement, not word lists** — and since v0.5.0
+there are three measurement sources, layered by authority, with strictly
+separated module roles so no layer overrides another:
+
+| Module | Role | Never does |
+|---|---|---|
+| `t2dcfg.cfg` + `fix_odt.py` | **extract**: content, native semantic markers, TeX layout probe | decide layout |
+| `pipeline.py` | **plumb**: parse the probe once, hand it down | measure anything itself |
+| `polish.py` | **sanitize** raw OOXML (schema order, section structure, field wrappers) — *consumes* probe data or falls back to extraction | guess geometry |
+| `typography.py` | constant typography — **fallback only** when no probe is present | override measured values |
+| `graft.py` | **PDF oracle**: pagination + everything only measurable from the PDF | hardcode per-class rules |
+
+The **TeX layout probe** is the newest source and the most exact: `t2dcfg.cfg`
+writes `<main>.t2dprobe` (one `key=value` per line) at `\begin{document}`,
+dumping the *real* LaTeX registers after your class and `geometry` decided —
+paper size, `oddsidemargin`/`topmargin`/`headheight`/`headsep` (exact page
+margins: left = 1in + `\oddsidemargin`, body top = 1in + `\topmargin` +
+`\headheight` + `\headsep`), `textwidth`, `columnsep`, and body typography
+(`baselineskip`, `parindent`, `parskip` at `\normalsize`). A 12 pt thesis and
+a 10 pt IEEEtran paper therefore get their own spacing/indent/geometry
+without a single hardcode — `polish` builds `pgSz`/`pgMar`/column width from
+it, and the same dict feeds `typography`/`graft` from v0.5.1 on. No probe
+file (no `.cfg` path, different jobname) → every consumer keeps its previous
+extraction-based fallback.
+
 ## Usage
 
 External requirements: TeX Live (with `make4ht`/`tex4ht`), LibreOffice

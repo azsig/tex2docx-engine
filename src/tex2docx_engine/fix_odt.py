@@ -74,7 +74,14 @@ CONTENT_TAGS = {f'{{{TEXT_NS}}}p', f'{{{TEXT_NS}}}h', f'{{{TEXT_NS}}}list'}
 CONTAINER_TAGS = {f'{{{TEXT_NS}}}section', f'{{{TEXT_NS}}}table-of-content',
                   f'{{{TEXT_NS}}}bibliography'}
 
-RE_VS = re.compile(r't2dvs:(-?[\d.]+)pt')
+RE_VS = re.compile(r't2dvs:(neg|-)?([\d.]+)pt')
+
+
+def _vs_value(m):
+    """Nilai marker t2dvs — bentuk baru 'neg8.0pt' (tanda minus DISENAMKAN
+    t2dcfg: tex4ht memutilasi '-' di dalam komentar, -8.00996pt terekspor
+    88.00996pt -> gap positif raksasa) dan bentuk lama '-8.0pt' (ODT lama)."""
+    return (-1 if m.group(1) else 1) * float(m.group(2))
 RE_ALIGN = re.compile(r't2dalign:(center|left|right|end)')
 RE_BRK = re.compile(r't2dbrk')
 RE_COLS = re.compile(r't2d(doc)?cols:(\d+),w=([\d.]+)pt,sep=([\d.]+)pt')
@@ -694,7 +701,7 @@ def run(SRC, DST):
         blk_ok = par.tag in CONTENT_TAGS
         m = RE_VS.search(txt)
         if m:
-            val = float(m.group(1))
+            val = _vs_value(m)
             if is_head and blk_ok:
                 leading.setdefault(id(block), []).append(('vs', val))
             elif is_tail and blk_ok:
@@ -862,7 +869,7 @@ def run(SRC, DST):
                 _remove_keep_tail(container, el)
                 m = RE_VS.search(txt)
                 if m:
-                    state['vs'].append(float(m.group(1)))
+                    state['vs'].append(_vs_value(m))
                     continue
                 m = RE_ALIGN.search(txt)
                 if m:

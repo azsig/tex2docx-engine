@@ -374,8 +374,10 @@ def test_twocolumn_fix_odt_bookmark_dan_polish_sectpr(tmp_path):
     # urutan skema CT_SectPr: type sebelum pgSz, cols sesudah pgMar
     assert body_s.index('<w:type') < body_s.index('<w:pgSz')
     assert body_s.index('<w:pgMar') < body_s.index('<w:cols w:num="2"')
-    # section break 1-kolom berada sebelum Abstract dan setelah Author Name
-    assert out.index('Author Name') < out.index('<w:p><w:pPr><w:sectPr>') < out.index('Abstract')
+    # section break 1-kolom MENEMPEL di pPr paragraf Author (v0.5.0: bukan
+    # paragraf kosong terpisah) — tetap sebelum Abstract
+    assert (out.index('<w:p><w:pPr><w:sectPr>') < out.index('Author Name')
+            < out.index('Abstract'))
 
 
 def test_twocolumn_hapus_sectpr_figure_dan_field_bibliography(tmp_path):

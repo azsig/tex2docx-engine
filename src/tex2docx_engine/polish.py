@@ -1,13 +1,22 @@
 """
 polish — Bersih-bersih artefak konversi (layer 1 dari 3 post-processing).
+PERAN (pembagian modul yang tidak saling menimpa): polish = sanitasi OOXML
+murni — ia TIDAK mengukur apa pun; keputusan geometri datang dari probe TeX
+(<main>.t2dprobe, dict dari pipeline) atau fallback ekstraksi, dan oracle
+PDF (graft) berlaku di atasnya.
+
 1. Artefak hyperlink lintas-file ODT dihapus (w:hyperlink via rels + field HYPERLINK)
 2. Font diseragamkan (default: Times New Roman) di document.xml + styles.xml
 3. Ukuran gambar di-clamp ke lebar halaman; logo persegi raksasa -> ukuran wajar
 4. Tata letak 2 kolom (IEEEtran/twocolumn): sectPr per-figure/table dibuang,
-   field BIBLIOGRAPHY dibuka (fldChar end dicari berseimbang), type continuous
-   + cols num=2 dipasang pada SEMUA sectPr bagian badan SESUAI URUTAN SKEMA
-   CT_SectPr (Word mengabaikan sectPr ber-urutan salah), indent style Abstract
-   dan grid tabel persamaan direset ke lebar satu kolom
+   field BIBLIOGRAPHY dibuka (fldChar end dicari berseimbang, self-closing
+   maupun berpasangan), type continuous + cols num=2 dipasang pada SEMUA
+   sectPr bagian badan SESUAI URUTAN SKEMA CT_SectPr (Word mengabaikan
+   sectPr ber-urutan salah), indent style Abstract dan grid tabel persamaan
+   direset ke lebar satu kolom
+5. Struktur area judul 2 kolom: sectPr 1-kolom menempel di pPr paragraf
+   penulis (bukan paragraf kosong terpisah), paragraf yatim \thanks (hanya
+   footnoteReference) digabung ke baris penulis dengan anchor <w:vanish/>
 """
 import re
 import sys
@@ -16,8 +25,143 @@ import zipfile
 EMU_CM = 360000
 MAX_W_CM, MAX_H_CM, LOGO_CM = 14.3, 18.0, 5.5
 
+PARA_RX = re.compile(r'<w:p\b[^>]*?(?:/>|>.*?</w:p>)', re.S)
+IN_PT = 72.27   # inci TeX (pt asli) — basis konvensi margin LaTeX
 
-def run(SRC, DST, FONT='Times New Roman'):
+
+def _probe_page_geom(probe, pg_sz, pg_mar):
+    """pgSz/pgMar dari register probe LaTeX (<main>.t2dprobe, dipancarkan
+    t2dcfg di \\begin{document}) — EKSAK, menggantikan warisan default
+    ODT/LibreOffice: kiri = 1in + \\oddsidemargin, atas badan = 1in +
+    \\topmargin + \\headheight + \\headsep, kanan = kertas - kiri -
+    \\textwidth, bawah = kertas - atas - \\textheight (pt -> dxa = pt×20).
+    w:header/w:footer (jarak ke header/footer) dipertahankan dari ekstraksi
+    LibreOffice. Return (pg_sz, pg_mar) ekstraksi apa adanya bila probe
+    absen/tidak lengkap/tak waras (nilai <= 0) — fallback, dokumen 1 kolom
+    pun tak tersentuh bila tak lolos 2 kolom."""
+    if not probe:
+        return pg_sz, pg_mar
+
+    def pt(key):
+        # register bisa berupa GLUE ('0.0pt plus 1.0pt') — ambil panjang
+        # naturalnya saja (bagian sebelum plus/minus)
+        raw = re.split(r'\s+(?:plus|minus)\b', str(probe.get(key, '')).strip())[0]
+        m = re.match(r'(-?[\d.]+)pt$', raw)
+        return float(m.group(1)) if m else None
+
+    pw, ph = pt('paperwidth'), pt('paperheight')
+    tw, th = pt('textwidth'), pt('textheight')
+    odm, tmg = pt('oddsidemargin'), pt('topmargin')
+    hh, hs = pt('headheight'), pt('headsep')
+    if any(v is None for v in (pw, ph, tw, th, odm, tmg, hh, hs)):
+        return pg_sz, pg_mar
+    lm = IN_PT + odm
+    tp = IN_PT + tmg + hh + hs
+    rm = pw - lm - tw
+    bm = ph - tp - th
+    if min(lm, rm, tp, bm) <= 0 or tw <= 0 or th <= 0:
+        return pg_sz, pg_mar
+
+    def keep(s, k, default):
+        m = re.search(k + r'="(\d+)"', s)
+        return int(m.group(1)) if m else default
+
+    d = lambda v: int(round(v * 20))
+    return (f'<w:pgSz w:w="{d(pw)}" w:h="{d(ph)}"/>',
+            f'<w:pgMar w:top="{d(tp)}" w:right="{d(rm)}" w:bottom="{d(bm)}" '
+            f'w:left="{d(lm)}" w:header="{keep(pg_mar, "w:header", 720)}" '
+            f'w:footer="{keep(pg_mar, "w:footer", 720)}" w:gutter="0"/>')
+
+
+def _last_para_before(xml_doc, insert_before):
+    """Match paragraf TERAKHIR yang menutup sebelum posisi `insert_before`
+    (None bila tidak ada)."""
+    last = None
+    for m in PARA_RX.finditer(xml_doc[:insert_before]):
+        last = m
+    return last
+
+
+def _attach_head_sect(xml_doc, insert_before, sect_el):
+    """Tanam <w:sectPr> 1-kolom penutup section judul DI DALAM pPr paragraf
+    terakhir sebelum area 2 kolom — OOXML: sectPr paragraf MENGAKHIRI
+    section, jadi paragraf penulis yang memikulnya (dulu paragraf KOSONG
+    terpisah menyisakan baris hampa di bawah penulis dan gampang terhapus
+    user). sectPr = anak TERAKHIR pPr sesuai CT_PPr. Fallback paragraf
+    kosong bila tak ada paragraf sebelumnya, paragrafnya di dalam tabel,
+    atau sudah membawa sectPr. Return (xml_doc, head_end); head_end = posisi
+    tepat setelah tanaman — pembatas "sectPr di bawah ini = bagian 2 kolom"
+    pada transform continuous."""
+    pm = _last_para_before(xml_doc, insert_before)
+    fallback = f'<w:p><w:pPr>{sect_el}</w:pPr></w:p>'
+    if pm is None:
+        xml_doc = xml_doc[:insert_before] + fallback + xml_doc[insert_before:]
+        return xml_doc, insert_before + len(fallback)
+    head = xml_doc[:insert_before]
+    p_xml = pm.group(0)
+    inside_tbl = (len(re.findall(r'<w:tbl[ >]', head[:pm.start()]))
+                  != len(re.findall(r'</w:tbl>', head[:pm.start()])))
+    if inside_tbl or '<w:sectPr' in p_xml:
+        xml_doc = head + fallback + xml_doc[insert_before:]
+        return xml_doc, insert_before + len(fallback)
+    if p_xml.endswith('/>'):            # <w:p/> tanpa isi
+        new_p = p_xml[:-2] + f'><w:pPr>{sect_el}</w:pPr></w:p>'
+    else:
+        m_ppr = re.match(r'<w:p\b[^>]*>\s*(<w:pPr>(?:(?!</w:pPr>).)*</w:pPr>)?',
+                         p_xml, re.S)
+        if m_ppr.group(1):              # sectPr = anak terakhir pPr
+            new_p = (p_xml[:m_ppr.end(1) - len('</w:pPr>')] + sect_el
+                     + '</w:pPr>' + p_xml[m_ppr.end(1):])
+        else:
+            m_open = re.match(r'<w:p\b[^>]*>', p_xml)
+            new_p = (m_open.group(0) + f'<w:pPr>{sect_el}</w:pPr>'
+                     + p_xml[m_open.end():])
+    xml_doc = head[:pm.start()] + new_p + xml_doc[insert_before:]
+    return xml_doc, pm.start() + len(new_p)
+
+
+def _merge_lone_footnote_para(xml_doc, insert_before):
+    """Paragraf yatim berisi HANYA <w:footnoteReference> tanpa satu pun teks
+    — artefak \\thanks ooffice.4ht/LibreOffice di area judul (angka 1 nyasar
+    dalam paragraf sendiri ber-spacing before=720) — digabung ke paragraf
+    sebelumnya (baris penulis); anchor disembunyikan <w:vanish/> seperti
+    \\thanks IEEEtran (footnote tampil tanpa nomor). Konten footnote di
+    footnotes.xml tidak disentuh. Return (xml_doc, insert_before) — paragraf
+    yatim dihapus, posisi tergeser; tanpa kandidat yang sah -> apa adanya."""
+    head = xml_doc[:insert_before]
+    paras = list(PARA_RX.finditer(head))
+    if len(paras) < 2:
+        return xml_doc, insert_before
+    last, prev = paras[-1], paras[-2]
+    p_xml, prev_xml = last.group(0), prev.group(0)
+    if ('<w:footnoteReference' not in p_xml or re.search(r'<w:t\b', p_xml)
+            or prev_xml.endswith('/>') or '<w:sectPr' in prev_xml):
+        return xml_doc, insert_before
+    runs = re.findall(r'<w:r\b[^>]*>(?:(?!</w:r>).)*?</w:r>', p_xml, re.S)
+    if not runs:
+        return xml_doc, insert_before
+
+    def _hide(run):
+        if '<w:vanish/>' in run:
+            return run
+        if '<w:rPr>' in run:
+            # vanish sesudah rStyle (urutan CT_RPr), sebelum properti lain
+            return re.sub(r'(<w:rPr>(?:<w:rStyle\b[^>]*/>)?)',
+                          r'\1<w:vanish/>', run, count=1)
+        return re.sub(r'(<w:r\b[^>]*>)', r'\1<w:rPr><w:vanish/></w:rPr>',
+                      run, count=1)
+
+    new_prev = (prev_xml[:prev_xml.rindex('</w:p>')]
+                + ''.join(_hide(r) for r in runs) + '</w:p>')
+    return (xml_doc[:prev.start()] + new_prev + xml_doc[last.end():],
+            prev.start() + len(new_prev))
+
+
+def run(SRC, DST, FONT='Times New Roman', probe=None):
+    """probe = dict register TeX dari <main>.t2dprobe (pipeline). Ketiadaan
+    probe = perilaku lama (geometri dari ekstraksi ODT/LO) — MENGONSUMSI
+    data, bukan menebak: pembagian peran modul (cfg ekstrak -> pipeline
+    manfaatkan -> polish konsumsi)."""
     zin = zipfile.ZipFile(SRC)
     data = {n: zin.read(n) for n in zin.namelist()}
     zin.close()
@@ -262,6 +406,16 @@ def run(SRC, DST, FONT='Times New Roman'):
             if msz or mmar:
                 break
 
+        # Probe TeX (register asli kelas/geometry) MENIMPA warisan ODT/LO —
+        # eksak, satu sumber data; fallback tetap ekstraksi bila probe absen
+        # atau tak layak. Semua sectPr yang ditulis ulang di bawah (head_sect
+        # + body) ikut nilai ini agar judul & badan satu geometri.
+        probe_pg_sz = probe_pg_mar = None
+        p_sz, p_mar = _probe_page_geom(probe, pg_sz, pg_mar)
+        if (p_sz, p_mar) != (pg_sz, pg_mar):
+            pg_sz, pg_mar = p_sz, p_mar
+            probe_pg_sz, probe_pg_mar = p_sz, p_mar
+
         # 1. Hapus section break per-figure/table bawaan LibreOffice (<text:section>)
         #    sebelum menghitung posisi insert_before agar tidak memutus area 2 kolom
         #    menjadi 1 kolom.
@@ -274,10 +428,15 @@ def run(SRC, DST, FONT='Times New Roman'):
         #    dalam hasil tidak boleh membuat wrapper lain yatim — dulu SEMUA
         #    run fldChar end di seluruh dokumen ikut dihapus).
         if 'BIBLIOGRAPHY' in xml_doc:
+            # fldChar ditulis LibreOffice dua bentuk: self-closing (<w:fldChar
+            # w:fldCharType="begin"/>) dan berpasangan (<w:fldChar ...>
+            # </w:fldChar>) — regex menerima keduanya.
             mb = re.search(
-                r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*begin[^>]*/></w:r>\s*'
+                r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*begin[^>]*'
+                r'(?:/>|>\s*</w:fldChar>)</w:r>\s*'
                 r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:instrText[^>]*>\s*BIBLIOGRAPHY\s*</w:instrText></w:r>\s*'
-                r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*separate[^>]*/></w:r>',
+                r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*separate[^>]*'
+                r'(?:/>|>\s*</w:fldChar>)</w:r>',
                 xml_doc, flags=re.S)
             if mb:
                 region = xml_doc[mb.end():]
@@ -312,7 +471,7 @@ def run(SRC, DST, FONT='Times New Roman'):
                     break
 
         # Tentukan indeks awal paragraf pertama bagian 2 kolom
-        para_rx = re.compile(r'<w:p\b[^>]*?(?:/>|>.*?</w:p>)', re.S)
+        para_rx = PARA_RX
         insert_before = None
         if split_pos is not None:
             for pm in para_rx.finditer(xml_doc):
@@ -336,15 +495,21 @@ def run(SRC, DST, FONT='Times New Roman'):
                     insert_before = pm.start()
                     break
 
-        # Sisipkan section break 1-kolom tepat sebelum awal area 2 kolom
+        # Paragraf yatim \thanks (hanya footnoteReference) digabung dulu ke
+        # baris penulis — mengubah paragraf terakhir sebelum area 2 kolom.
+        if insert_before is not None:
+            xml_doc, insert_before = _merge_lone_footnote_para(
+                xml_doc, insert_before)
+
+        # Section break 1-kolom MENEMPEL di pPr paragraf terakhir bagian
+        # judul/penulis — bukan paragraf kosong terpisah (baris hampa di
+        # bawah Author, gampang terhapus user).
         head_end = None
         if insert_before is not None:
-            head_sect = (
-                f'<w:p><w:pPr><w:sectPr>{pg_sz}{pg_mar}'
-                '<w:cols w:space="720"/></w:sectPr></w:pPr></w:p>'
-            )
-            xml_doc = xml_doc[:insert_before] + head_sect + xml_doc[insert_before:]
-            head_end = insert_before + len(head_sect)
+            sect_el = (f'<w:sectPr>{pg_sz}{pg_mar}'
+                       '<w:cols w:space="720"/></w:sectPr>')
+            xml_doc, head_end = _attach_head_sect(xml_doc, insert_before,
+                                                  sect_el)
 
         # Pasang <w:type w:val="continuous"/> + <w:cols w:num="2" .../> pada
         # SEMUA <w:sectPr> bagian 2 kolom — sectPr penutup <w:body> plus sisa
@@ -382,6 +547,11 @@ def run(SRC, DST, FONT='Times New Roman'):
             if head_end is not None and sm.start() < head_end:
                 continue          # head_sect: area judul/penulis tetap 1 kolom
             s_xml = sm.group(0)
+            if probe_pg_sz is not None:
+                # selaraskan pgSz/pgMar sisa sectPr dengan geometri probe —
+                # judul & badan satu sumber data, bukan campuran LO vs LaTeX
+                s_xml = re.sub(r'<w:pgSz\b[^>]*/>', probe_pg_sz, s_xml)
+                s_xml = re.sub(r'<w:pgMar\b[^>]*/>', probe_pg_mar, s_xml)
             s_xml = re.sub(r'<w:type\b[^>]*/>', '', s_xml)
             s_xml = re.sub(r'<w:cols\b[^>]*(?:/>|>.*?</w:cols>)', '', s_xml, flags=re.S)
             s_xml = _sect_ordered_insert(s_xml, '<w:type w:val="continuous"/>')
