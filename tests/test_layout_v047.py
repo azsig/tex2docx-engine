@@ -368,7 +368,12 @@ def test_twocolumn_fix_odt_bookmark_dan_polish_sectpr(tmp_path):
     out = zipfile.ZipFile(dst_docx).read('word/document.xml').decode('utf-8')
     assert 't2dcols_2_240' not in out
     assert 't2ddoccols_2_240' not in out
-    assert '<w:type w:val="continuous"/><w:cols w:num="2" w:space="240"/>' in out
+    body_s = out[out.rindex('<w:sectPr>'):]
+    assert '<w:type w:val="continuous"/>' in body_s
+    assert '<w:cols w:num="2" w:space="240"/>' in body_s
+    # urutan skema CT_SectPr: type sebelum pgSz, cols sesudah pgMar
+    assert body_s.index('<w:type') < body_s.index('<w:pgSz')
+    assert body_s.index('<w:pgMar') < body_s.index('<w:cols w:num="2"')
     # section break 1-kolom berada sebelum Abstract dan setelah Author Name
     assert out.index('Author Name') < out.index('<w:p><w:pPr><w:sectPr>') < out.index('Abstract')
 

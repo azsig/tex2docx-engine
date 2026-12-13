@@ -17,6 +17,9 @@ fix_odt — dua lapis perbaikan content.xml ODT jalur make4ht (tex2docx-engine):
    Marker intra-paragraf (mis. \\[X] dan \\\\ di tengah paragraf) dibuang —
    jarak antar-baris dalam satu paragraf tak terrepresentasikan di Word (v1).
    \\\\ polos sendiri sudah menjadi <text:line-break/> via \\Configure{newline}.
+   Marker yang jatuh DI LUAR <office:text> (dipancarkan di \\begin{document}
+   sebelum tex4ht membuka elemen teks — t2ddoccols 2-kolom tanpa \\maketitle)
+   dipindah ke awal <office:text> agar state machine membacanya.
 
    Judul bab: t2dcfg menanam fo:text-align di style Heading-1..4 (styles.xml).
    Kehadiran atribut itu = sinyal "ditanam engine" (default ooffice.4ht tidak
@@ -630,11 +633,24 @@ def run(SRC, DST):
     trailing_vs = {}      # id(blok) -> [pt] pending utk blok berikutnya
     trailing_brk = set()  # id() blok yang diakhiri <!--t2dbrk-->
     trailing_cols = {}    # id(blok) -> [(kind, ncols, sep_dxa)] utk blok berikutnya
+
+    def _in_office_text(nd):
+        """True bila `nd` berada di dalam subtree <office:text> (marker di
+        luar itu — antara automatic-styles dan office:body — tak punya
+        paragraf pembawa dan tidak pernah dibaca state machine pass B)."""
+        cur = parent.get(nd)
+        while cur is not None and cur is not root:
+            if cur is office_text:
+                return True
+            cur = parent.get(cur)
+        return False
+
     # text:p yang isinya HANYA marker: HCode di vmode memang melahirkan
     # paragraf kosong pembawa komentar (skripsi uji: +300 paragraf hampa).
     # Paragraf ini transparan — markernya masuk state machine pass B,
     # elemennya dibuang total (bukan sekadar dikosongkan).
     marker_only = set()
+    n_reloc = 0
     for node in list(root.iter()):
         if node.tag is not ET.Comment:
             continue
@@ -642,6 +658,20 @@ def run(SRC, DST):
         txt = node.text or ''
         par = parent.get(node)
         if par is None:
+            continue
+        if par is not office_text and not _in_office_text(node):
+            # Marker DI LUAR <office:text>: tex4ht menutup semua elemen lebih
+            # dulu saat marker dipancarkan di \begin{document} — t2ddoccols
+            # (2 kolom tanpa \maketitle) jatuh ANTARA office:automatic-styles
+            # dan office:body, tanpa paragraf pembawa. Dulu dihapus begitu
+            # saja: doccols tak pernah sampai polish, dokumen 2 kolom tanpa
+            # \maketitle tidak terdeteksi. Pindahkan ke AWAL office:text
+            # agar state machine pass B membacanya (state seen/brk membuat
+            # marker lain yang tercecer di situ jinak).
+            _remove_keep_tail(par, node)
+            if RE_T2D_ANY.search(txt):
+                office_text.insert(n_reloc, node)
+                n_reloc += 1
             continue
         if par is office_text:
             continue  # marker ANTAR blok — urusan state machine pass B
@@ -707,6 +737,10 @@ def run(SRC, DST):
             else:
                 leading.setdefault(id(block), []).append(('cols', cval))
         _remove_keep_tail(par, node)
+
+    if n_reloc:
+        print(f'[fix_odt] marker di luar <office:text> dipindah ke awal teks: '
+              f'{n_reloc} (dipancarkan tex4ht sebelum <office:text> dibuka)')
 
     # ---- pass B: state machine atas isi <office:text>, REKURSIF ----
     # Dua sumber marker BERGABUNG di sini: (a) komentar antar blok (anak

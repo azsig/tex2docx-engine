@@ -3,6 +3,11 @@ polish — Bersih-bersih artefak konversi (layer 1 dari 3 post-processing).
 1. Artefak hyperlink lintas-file ODT dihapus (w:hyperlink via rels + field HYPERLINK)
 2. Font diseragamkan (default: Times New Roman) di document.xml + styles.xml
 3. Ukuran gambar di-clamp ke lebar halaman; logo persegi raksasa -> ukuran wajar
+4. Tata letak 2 kolom (IEEEtran/twocolumn): sectPr per-figure/table dibuang,
+   field BIBLIOGRAPHY dibuka (fldChar end dicari berseimbang), type continuous
+   + cols num=2 dipasang pada SEMUA sectPr bagian badan SESUAI URUTAN SKEMA
+   CT_SectPr (Word mengabaikan sectPr ber-urutan salah), indent style Abstract
+   dan grid tabel persamaan direset ke lebar satu kolom
 """
 import re
 import sys
@@ -240,7 +245,7 @@ def run(SRC, DST, FONT='Times New Roman'):
                     split_pos = m.start()
 
         if not has_twocol:
-            return xml_doc, False
+            return xml_doc, False, None
 
         # Ekstrak pgSz/pgMar dari <w:sectPr> utama agar ukuran halaman utuh
         sect_all = list(re.finditer(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', xml_doc, re.S))
@@ -264,17 +269,33 @@ def run(SRC, DST, FONT='Times New Roman'):
             r'<w:p\b[^>]*>\s*<w:pPr>\s*<w:sectPr\b[^>]*>(?:(?!</w:sectPr>).)*?</w:sectPr>\s*</w:pPr>\s*</w:p>',
             '', xml_doc, flags=re.S)
 
-        # 2. Lepas field wrapper BIBLIOGRAPHY agar References tetap mengalir 2 kolom
+        # 2. Lepas field wrapper BIBLIOGRAPHY agar References tetap mengalir
+        #    2 kolom. fldChar end penutup dicari BERSEIMBANG (nested field di
+        #    dalam hasil tidak boleh membuat wrapper lain yatim — dulu SEMUA
+        #    run fldChar end di seluruh dokumen ikut dihapus).
         if 'BIBLIOGRAPHY' in xml_doc:
-            xml_doc, n_bib = re.subn(
+            mb = re.search(
                 r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*begin[^>]*/></w:r>\s*'
                 r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:instrText[^>]*>\s*BIBLIOGRAPHY\s*</w:instrText></w:r>\s*'
                 r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*separate[^>]*/></w:r>',
-                '', xml_doc, flags=re.S)
-            if n_bib:
-                xml_doc = re.sub(
-                    r'<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:fldChar[^>]*end[^>]*/></w:r>',
-                    '', xml_doc, flags=re.S)
+                xml_doc, flags=re.S)
+            if mb:
+                region = xml_doc[mb.end():]
+                depth, victim = 1, None
+                for rm in re.finditer(r'<w:r\b[^>]*>(?:(?!</w:r>).)*?</w:r>',
+                                      region, flags=re.S):
+                    kinds = re.findall(r'w:fldCharType="(\w+)"', rm.group(0))
+                    for kind in kinds:
+                        if kind == 'begin':
+                            depth += 1
+                        elif kind == 'end':
+                            depth -= 1
+                    if depth <= 0 and kinds:
+                        victim = rm
+                        break
+                if victim is not None:
+                    xml_doc = (xml_doc[:mb.start()] + region[:victim.start()]
+                               + region[victim.end():])
 
         # Hitung ulang split_pos setelah pembersihan sectPr figure/table
         split_pos = None
@@ -316,12 +337,63 @@ def run(SRC, DST, FONT='Times New Roman'):
                     break
 
         # Sisipkan section break 1-kolom tepat sebelum awal area 2 kolom
+        head_end = None
         if insert_before is not None:
             head_sect = (
                 f'<w:p><w:pPr><w:sectPr>{pg_sz}{pg_mar}'
                 '<w:cols w:space="720"/></w:sectPr></w:pPr></w:p>'
             )
             xml_doc = xml_doc[:insert_before] + head_sect + xml_doc[insert_before:]
+            head_end = insert_before + len(head_sect)
+
+        # Pasang <w:type w:val="continuous"/> + <w:cols w:num="2" .../> pada
+        # SEMUA <w:sectPr> bagian 2 kolom — sectPr penutup <w:body> plus sisa
+        # sectPr per-figure/table yang menempel di paragraf berkonten (pola
+        # langkah 1 hanya menghapus paragraf sect-break HAMPA). Wajib sesuai
+        # URUTAN SKEMA CT_SectPr (ECMA-376: footnotePr/endnotePr, type, pgSz,
+        # pgMar, pgNumType, cols, formProt, vAlign, textDirection, docGrid):
+        # dulu type+cols ditenggelamkan di belakang docGrid — LibreOffice
+        # toleran, MS Word mengabaikan sectPr ber-urutan salah sehingga
+        # seluruh dokumen kembali 1 kolom dan type default nextPage mempush
+        # abstrak loncat ke halaman 2.
+        _AFTER_TYPE = ('<w:(?:pgSz|pgMar|paperSrc|pgBorders|lnNumType|'
+                       'pgNumType|cols|formProt|vAlign|noEndnote|titlePg|'
+                       'textDirection|biDi|rtlGutter|docGrid|'
+                       'printerSettings|sectPrChange)\\b')
+        _AFTER_COLS = ('<w:(?:formProt|vAlign|noEndnote|titlePg|'
+                       'textDirection|biDi|rtlGutter|docGrid|'
+                       'printerSettings|sectPrChange)\\b')
+
+        def _sect_ordered_insert(s_xml, el):
+            """Sisip elemen sectPr `el` tepat sebelum anak pertama yang
+            menurut skema berada SETELAHnya (fallback: ujung sectPr)."""
+            m = re.search(_AFTER_TYPE if el.startswith('<w:type')
+                          else _AFTER_COLS, s_xml)
+            if m:
+                return s_xml.replace(m.group(0), el + m.group(0), 1)
+            return s_xml.replace('</w:sectPr>', el + '</w:sectPr>', 1)
+
+        # Transform sectPr SEBELUM bookmark marker dibersihkan: head_end
+        # dihitung dari offset saat head_sect disisipkan — penghapusan
+        # bookmark di antaranya menggeser posisi sectPr body ke kiri sehingga
+        # ikut terlewat (regresi v0.4.11: seluruh sectPr tetap 1 kolom).
+        sect_matches = list(re.finditer(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', xml_doc, re.S))
+        for sm in reversed(sect_matches):   # belakang dulu: offset aman
+            if head_end is not None and sm.start() < head_end:
+                continue          # head_sect: area judul/penulis tetap 1 kolom
+            s_xml = sm.group(0)
+            s_xml = re.sub(r'<w:type\b[^>]*/>', '', s_xml)
+            s_xml = re.sub(r'<w:cols\b[^>]*(?:/>|>.*?</w:cols>)', '', s_xml, flags=re.S)
+            s_xml = _sect_ordered_insert(s_xml, '<w:type w:val="continuous"/>')
+            s_xml = _sect_ordered_insert(
+                s_xml, f'<w:cols w:num="2" w:space="{sep_dxa}"/>')
+            xml_doc = xml_doc[:sm.start()] + s_xml + xml_doc[sm.end():]
+        if not sect_matches:
+            body_sect = (
+                f'<w:sectPr><w:type w:val="continuous"/>{pg_sz}{pg_mar}'
+                f'<w:cols w:num="2" w:space="{sep_dxa}"/></w:sectPr>'
+            )
+            xml_doc = xml_doc.replace('</w:body>', body_sect + '</w:body>', 1)
 
         # Bersihkan bookmark & komentar marker sementara
         xml_doc = bm_rx.sub('', xml_doc)
@@ -332,28 +404,78 @@ def run(SRC, DST, FONT='Times New Roman'):
                     '', xml_doc)
         xml_doc = cm_rx.sub('', xml_doc)
 
-        # Pasang <w:type w:val="continuous"/> + <w:cols w:num="2" w:space="..."/>
-        # pada <w:sectPr> utama di akhir <w:body>
-        sect_matches = list(re.finditer(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', xml_doc, re.S))
-        if sect_matches:
-            last_s = sect_matches[-1]
-            s_xml = last_s.group(0)
-            s_xml = re.sub(r'<w:type\b[^>]*/>', '', s_xml)
-            s_xml = re.sub(r'<w:cols\b[^>]*(?:/>|>.*?</w:cols>)', '', s_xml, flags=re.S)
-            cols_el = f'<w:type w:val="continuous"/><w:cols w:num="2" w:space="{sep_dxa}"/>'
-            s_xml = s_xml.replace('</w:sectPr>', cols_el + '</w:sectPr>', 1)
-            xml_doc = xml_doc[:last_s.start()] + s_xml + xml_doc[last_s.end():]
-        else:
-            body_sect = (
-                f'<w:sectPr><w:type w:val="continuous"/>{pg_sz}{pg_mar}'
-                f'<w:cols w:num="2" w:space="{sep_dxa}"/></w:sectPr>'
-            )
-            xml_doc = xml_doc.replace('</w:body>', body_sect + '</w:body>', 1)
-        return xml_doc, True
+        # Lebar SATU kolom (dxa) utk penskalaan grid tabel persamaan oleh
+        # run() — dari geometri halaman sectPr utama yang sudah diekstrak.
+        def _attr(tag, names, default):
+            for nm in names:
+                m = re.search(nm + r'="(\d+)"', tag)
+                if m:
+                    return int(m.group(1))
+            return default
 
-    doc, applied_2col = _apply_twocol_layout(doc)
+        pg_w = _attr(pg_sz, ('w:w',), 12240)
+        mar_l = _attr(pg_mar, ('w:left', 'w:start'), 900)
+        mar_r = _attr(pg_mar, ('w:right', 'w:end'), 900)
+        col_w = max(1, (pg_w - mar_l - mar_r - sep_dxa) // 2)
+        return xml_doc, True, col_w
+
+    doc, applied_2col, col_w_2col = _apply_twocol_layout(doc)
     if applied_2col:
         log.append('tata letak 2 kolom       : continuous section break + <w:cols w:num="2"/>')
+
+        # Style Abstract bawaan ooffice.4ht membawa indent kiri+kanan 1701 dxa
+        # (±3 cm) — layak di 1 kolom penuh, tetapi di kolom ~8 cm abstrak
+        # menjadi celah ~2 cm. Direset agar abstrak mengalir selebar kolom.
+        n_absind = [0]
+
+        def _reset_abstract_ind(sm):
+            blk = sm.group(0)
+            if not re.search(r'w:styleId="[^"]*abstract[^"]*"|'
+                             r'<w:name w:val="[^"]*abstract[^"]*"', blk, re.I):
+                return blk
+
+            def _zero(im):
+                attrs = re.sub(r'\s+w:(?:start|end|left|right)="[^"]*"', '',
+                               im.group(1))
+                return f'<w:ind{attrs}/>'
+
+            new, k = re.subn(r'<w:ind\b([^>]*)/>', _zero, blk)
+            n_absind[0] += k
+            return new
+
+        styles = re.sub(r'<w:style\b[^>]*>.*?</w:style>', _reset_abstract_ind,
+                        styles, flags=re.S)
+        if n_absind[0]:
+            log.append(f'indent Abstract direset  : {n_absind[0]} w:ind '
+                       '(1701 dxa kiri+kanan tak muat di kolom)')
+
+        # gridCol tabel persamaan 3 kolom digulirkan ke lebar SATU kolom:
+        # grid bawaan (1088|6894|1088 ≈ 16 cm) dibangun untuk halaman penuh.
+        # tcW/tblW persen sudah adaptif, gridCol ikut diselaraskan agar
+        # renderer ber-layout fixed tidak meluber dari kolom.
+        n_eqgrid = [0]
+
+        def _scale_eq_grid(tm):
+            tbl = tm.group(0)
+            if 'w:val="Equp"' not in tbl and 'w:val="Equnump"' not in tbl:
+                return tbl
+            gm = re.search(r'<w:tblGrid>\s*(.*?)\s*</w:tblGrid>', tbl, flags=re.S)
+            if not gm:
+                return tbl
+            ws = [int(w) for w in
+                  re.findall(r'<w:gridCol\b[^>]*\bw:w="(\d+)"', gm.group(1))]
+            if len(ws) != 3 or sum(ws) <= 0:
+                return tbl
+            new = [max(1, round(w * col_w_2col / sum(ws))) for w in ws]
+            new[-1] = max(1, col_w_2col - new[0] - new[1])  # koreksi pembulatan
+            grid = ''.join(f'<w:gridCol w:w="{w}"/>' for w in new)
+            n_eqgrid[0] += 1
+            return tbl.replace(gm.group(0), f'<w:tblGrid>{grid}</w:tblGrid>', 1)
+
+        doc = re.sub(r'<w:tbl\b[^>]*>.*?</w:tbl>', _scale_eq_grid, doc, flags=re.S)
+        if n_eqgrid[0]:
+            log.append(f'grid persamaan 2 kolom   : {n_eqgrid[0]} tabel '
+                       f'diskalakan ke {col_w_2col} dxa')
 
     data['word/document.xml'] = doc.encode('utf-8')
     data['word/styles.xml'] = styles.encode('utf-8')
