@@ -79,11 +79,15 @@ def test_vs_neg_tak_jadi_gap_positif(tmp_path):
 
 def test_t2dcfg_neg_guard_patch_probe_smallcaps():
     cfg = (Path(pkg.__file__).parent / 't2dcfg.cfg').read_text('utf-8')
-    # 1a: minus disenamkan — bentuk lama tak tersisa di emisi
+    # 1a: minus disenamkan — negasi DI LUAR \edef (v0.5.0: assignment tak
+    # dieksekusi di dalam \edef, marker negatif korup)
     assert '\\ifdim\\tddimen<\\z@' in cfg and 'neg\\the\\tddimen' in cfg
-    assert '\\def\\tdvstxt' in cfg
-    assert 'vs:\\tdvstxt' in cfg
-    assert 'vs:\\the\\tddimen' not in cfg
+    assert '\\def\\tdemitvs' in cfg
+    assert cfg.count('\\tdemitvs') >= 3   # def + \tdvsl + \tdvskipemit
+    i = cfg.index('\\def\\tdemitvs')
+    emit = cfg[i:cfg.index('\\def\\tdvsl')]
+    assert emit.index('\\tddimen=-\\tddimen') < emit.index('\\edef')
+    assert '\\def\\tdvstxt' not in cfg    # emisi lama (korup) tak tersisa
     # 1b: guard dua-emisi \vspace/\vskip, glue asli tetap diterapkan
     assert '\\newif\\iftdinvspace' in cfg
     assert '\\ifvmode\\tdinvspacetrue' in cfg
@@ -92,26 +96,50 @@ def test_t2dcfg_neg_guard_patch_probe_smallcaps():
     assert '\\iftdinvspace' in block and '\\tdinvspacefalse' in block
     assert '\\tdorigvskip\\the\\tdskip' in block
     # 1c: patch generik per-perintah, SETELAH blok elsarticle (menangkap
-    # endabstract/endkeyword hasil override-nya)
-    assert '\\def\\tdtwocolenv#1#2{' in cfg
+    # endabstract hasil override-nya); TANPA \begingroup sendiri (grup env
+    # bawaan LaTeX) dan TANPA wrapper penutup; idiom \expandafter yang benar:
+    # satu di depan, kedua di dalam name-scan \csname (v0.5.0 menimpa
+    # primitif \csname -> "Use of \csname doesn't match its definition")
+    assert '\\def\\tdtwocolenv#1{' in cfg
+    assert ('\\expandafter\\let\\csname tdorig#1\\expandafter\\endcsname'
+            '\\csname #1\\endcsname') in cfg
+    assert '\\@twocolumntrue\\csname tdorig#1\\endcsname' in cfg
+    envblk = cfg[cfg.index('\\def\\tdtwocolenv'):
+                 cfg.index('\\tdtwocolenv{abstract}')]
+    assert '\\begingroup' not in envblk and '\\endgroup' not in envblk
     for env in ('abstract', 'keywords', 'keyword', 'IEEEkeywords'):
-        assert f'\\tdtwocolenv{{{env}}}' in cfg
+        assert f'\\tdtwocolenv{{{env}}}%' in cfg
+        assert f'\\tdtwocolenv{{{env}}}{{end' not in cfg
     assert cfg.index('\\tdtwocolenv{abstract}') > \
         cfg.index('\\ifx\\elsauthors\\undefined')
-    assert '\\begingroup\\@twocolumntrue' in cfg
     # probe layout: file <jobname>.t2dprobe + register kunci
     assert '\\immediate\\openout\\tdprobeout\\jobname.t2dprobe' in cfg
     assert '\\immediate\\closeout\\tdprobeout' in cfg
     for k in ('paperwidth', 'paperheight', 'textwidth', 'textheight',
-              'columnsep', 'parindent', 'baselineskip', 'oddsidemargin',
-              'topmargin', 'headheight', 'headsep', 'footskip'):
+              'columnsep', 'columnwidth', 'parindent', 'baselineskip',
+              'oddsidemargin', 'topmargin', 'headheight', 'headsep',
+              'footskip'):
         assert f'{k}=' in cfg, k
+    # margin & kolom dari hasil PROLEH PREAMBLE — nilai begin-document sudah
+    # dipalsukan \onecolumn bawaan IEEEtran.4ht (oddsidemargin=0,
+    # columnwidth=\textwidth — v0.5.0: margin DOCX miring)
+    assert '\\tdoddmarg=\\oddsidemargin' in cfg
+    assert cfg.index('\\tdoddmarg=\\oddsidemargin') < \
+        cfg.index('\\immediate\\openout\\tdprobeout')
+    assert 'oddsidemargin=\\the\\tdoddmarg' in cfg
+    assert 'oddsidemargin=\\the\\oddsidemargin' not in cfg
+    assert 'columnsep=\\iftdtwocol \\the\\tdcolsep\\else \\the\\columnsep\\fi' in cfg
+    assert 'columnwidth=\\iftdtwocol \\the\\tdcolw\\else \\the\\columnwidth\\fi' in cfg
     # twocolumn dibaca dari \iftdtwocol (diproleh di preamble, bukan
     # \if@twocolumn yang sudah dipalsukan .4ht saat begin-document)
     assert '\\iftdtwocol twocolumn=1\\else twocolumn=0\\fi' in cfg
-    # small caps dari shape NFSS (Heading IEEEtran memakai \scshape)
+    # small caps dari shape NFSS (Heading IEEEtran memakai \scshape) —
+    # spasi pemisah DI DALAM definisi, \tdfv tepat sebelum /> (tokenizer
+    # menelan spasi setelah control word — v0.5.0: styles.xml korup)
     assert '\\def\\tdsc{sc}' in cfg
-    assert 'fo:font-variant="small-caps"' in cfg
+    assert '\\def\\tdfv{ fo:font-variant="small-caps"}' in cfg
+    assert '\\tdfv/>' in cfg
+    assert 'properties \\tdfv' not in cfg
 
 
 # ---------- 3. probe layout TeX ----------
@@ -159,6 +187,32 @@ def test_probe_colw_grid_persamaan(tmp_path):
     ws = [int(x) for x in re.findall(r'<w:gridCol\b[^>]*\bw:w="(\d+)"',
                                      gm.group(1))]
     assert sum(ws) == 4560
+
+
+def test_probe_margin_negatif_simetris(tmp_path):
+    r"""Kasus IEEEtran nyata (hasil container): oddsidemargin -23.13pt di
+    paperwidth 614.295pt + textwidth 516pt -> kiri = kanan = 49.14pt = 983
+    dxa. v0.5.0 menerima oddsidemargin=0 hasil \onecolumn .4ht -> kiri 1445 /
+    kanan 520 (miring)."""
+    probe = dict(PROBE, paperwidth='614.295pt', textwidth='516pt',
+                 oddsidemargin='-23.13pt', textheight='650pt')
+    dst = str(tmp_path / 'out.docx')
+    pkg.polish.run(_docx(tmp_path, DOC_2COL_HEAD + DOC_TAIL), dst,
+                   probe=probe)
+    out = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
+    assert 'w:left="983"' in out and 'w:right="983"' in out
+    assert out.count('w:left="1445"') == 0
+
+
+def test_probe_glue_registr_diterima(tmp_path):
+    r"""Register TeX bisa berbentuk glue ('650pt plus 2.0pt') — panjang
+    natural dipakai, sisanya diabaikan."""
+    probe = dict(PROBE, textheight='650pt plus 2.0pt')
+    dst = str(tmp_path / 'out.docx')
+    pkg.polish.run(_docx(tmp_path, DOC_2COL_HEAD + DOC_TAIL), dst,
+                   probe=probe)
+    out = zipfile.ZipFile(dst).read('word/document.xml').decode('utf-8')
+    assert 'w:left="1800"' in out       # nilai lain tetap terhitung
 
 
 def test_probe_kosong_tak_leyak_fallback_ekstraksi(tmp_path):
