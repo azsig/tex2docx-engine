@@ -201,7 +201,7 @@ separated module roles so no layer overrides another:
 | `t2dcfg.cfg` + `fix_odt.py` | **extract**: content, native semantic markers, TeX layout probe | decide layout |
 | `pipeline.py` | **plumb**: parse the probe once, hand it down | measure anything itself |
 | `polish.py` | **sanitize** raw OOXML (schema order, section structure, field wrappers) — *consumes* probe data or falls back to extraction | guess geometry |
-| `typography.py` | constant typography — **fallback only** when no probe is present | override measured values |
+| `typography.py` | body line-spacing & first-line indent **from the probe** (`w:line` = baselineskip×20, `w:firstLine` = parindent×20 — since v0.5.1); constants only as fallback | override measured values |
 | `graft.py` | **PDF oracle**: pagination + everything only measurable from the PDF | hardcode per-class rules |
 
 The **TeX layout probe** is the newest source and the most exact: `t2dcfg.cfg`
@@ -213,7 +213,10 @@ margins: left = 1in + `\oddsidemargin`, body top = 1in + `\topmargin` +
 (`baselineskip`, `parindent`, `parskip` at `\normalsize`). A 12 pt thesis and
 a 10 pt IEEEtran paper therefore get their own spacing/indent/geometry
 without a single hardcode — `polish` builds `pgSz`/`pgMar`/column width from
-it, and the same dict feeds `typography`/`graft` from v0.5.1 on. No probe
+it, and since v0.5.1 `typography` takes its body line-spacing and indent from
+the same dict (a 10 pt IEEEtran paper gets single spacing + 1 em indent, a
+12 pt thesis keeps its own values — the old constants now only apply when no
+probe is present). No probe
 file (no `.cfg` path, different jobname) → every consumer keeps its previous
 extraction-based fallback.
 

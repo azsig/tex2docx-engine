@@ -1,7 +1,10 @@
 r"""
 typography_docx.py — Lapisan tipografi untuk pipeline engine-mode.
-Sumber kebenaran: .cls (parindent 3em, onehalfspace), file .toc/.lof/.lot/.nls
-(entri daftar + nomor halaman dari run pdflatex), struktur dokumen (front matter vs isi).
+PERAN (pembagian modul, v0.5.1): tipografi body (spasi baris & indent)
+datang dari PROBE TeX (\baselineskip/\parindent kelas+geometry) — konstanta
+skripsi lama (360/720) hanya FALLBACK bila probe absen/tak layak. Sumber
+kebenaran lain: file .toc/.lof/.lot/.nls (entri daftar + nomor halaman dari
+run pdflatex), struktur dokumen (front matter vs isi).
 Aturan:
   A. Bersihkan w:br page sisa konversi LO + collapse paragraf kosong beruntun
   B. Ganti blok DAFTAR ISI/TABEL/GAMBAR dengan entri dari .toc/.lot/.lof
@@ -28,11 +31,42 @@ import os
 import re
 import sys
 import zipfile
-def run(SRC, DST, BASE, TOCBASE):
+def run(SRC, DST, BASE, TOCBASE, probe=None):
 
-    PARINDENT = 720                                  # 3em @ 12pt = 36pt
-    LINE_15 = '<w:spacing w:line="360" w:lineRule="auto"/>'
-    SP_AFTER = '<w:spacing w:after="240" w:line="360" w:lineRule="auto"/>'
+    # ---------- tipografi body: dari PROBE TeX, konstanta hanya fallback ----------
+    # Pembagian peran (v0.5.1): typography TIDAK lagi menetapkan nilai —
+    # \baselineskip dan \parindent yang memutuskan kelas + geometry (probe
+    # <main>.t2dprobe) yang menentukan; LINE_15/PARINDENT=720 lama turun
+    # pangkat jadi fallback bila probe absen/tak layak. Pemetaan (disepakati,
+    # tervalidasi dua fixture): w:line(auto) = baselineskip_pt × 20 — skripsi
+    # 18pt -> 360 (persis nilai lama, output tak berubah) dan IEEEtran 12pt
+    # -> 240 = single (kepadatan jurnal kembali seperti PDF, sebelumnya
+    # dipaksa 1.5 spasi skripsi); w:firstLine = parindent_pt × 20 — skripsi
+    # 36pt -> 720 (3em), IEEEtran 10pt -> 200 (1em jurnal).
+    LINE, PARINDENT = 360, 720
+    sumber = 'fallback konstanta (probe absen/tak layak)'
+    if probe:
+        def reg(key):
+            raw = re.split(r'\s+(?:plus|minus)\b',
+                           str(probe.get(key, '')).strip())[0]
+            m = re.match(r'(-?[\d.]+)pt$', raw)
+            return float(m.group(1)) if m else None
+        bl, pi = reg('baselineskip'), reg('parindent')
+        if bl is not None and 6 <= bl <= 40:
+            LINE = max(200, min(600, round(bl * 20)))
+            sumber = f'probe TeX (baselineskip {bl:g}pt'
+            if pi is not None and 0 <= pi <= 60:
+                # parindent fallback sendiri (register yang sah dipakai,
+                # yang tak terbaca tetap konstanta lama)
+                if pi > 0.5:
+                    PARINDENT = max(40, min(1000, round(pi * 20)))
+                    sumber += f', parindent {pi:g}pt'
+                else:
+                    PARINDENT = 0     # kelas memang tanpa indent paragraf
+                    sumber += ', parindent 0pt'
+            sumber += ')'
+    LINE_15 = f'<w:spacing w:line="{LINE}" w:lineRule="auto"/>'
+    SP_AFTER = f'<w:spacing w:after="240" w:line="{LINE}" w:lineRule="auto"/>'
     JC_BOTH = '<w:jc w:val="both"/>'
     TOC_HEADS = ['DAFTAR ISI', 'DAFTAR TABEL', 'DAFTAR GAMBAR', 'DAFTAR LAMBANG DAN SINGKATAN']
     PPR_ORDER = ['w:pStyle', 'w:pageBreakBefore', 'w:tabs', 'w:spacing', 'w:ind', 'w:jc']
@@ -495,10 +529,12 @@ def run(SRC, DST, BASE, TOCBASE):
     # tengah baris PDF; paragraf yang baris pertamanya MULAI DI MARGIN dibuang
     # firstLine-nya oleh oracle jarak vertikal. Tidak ada detektor kata tersisa.
 
-    log.append(f'front matter prosa    : {n_prose} (indent 3em + 1.5 spasi, tanpa spacing)')
+    log.append(f'tipografi body dari    : {sumber} -> w:line={LINE}, '
+               f'firstLine={PARINDENT}')
+    log.append(f'front matter prosa    : {n_prose} (indent + spasi baris, tanpa spacing)')
     log.append(f'front matter surat   : {n_letter} (spacing antar paragraf)')
-    log.append(f'isi BAB ditata       : {n_body} (indent 3em + 1.5 spasi + justify)')
-    log.append(f'paragraf list ditata : {n_list} (1.5 spasi + justify, indent list utuh)')
+    log.append(f'isi BAB ditata       : {n_body} (indent + spasi baris + justify)')
+    log.append(f'paragraf list ditata : {n_list} (spasi baris + justify, indent list utuh)')
 
     doc = ''.join(v for _, v in segs)
     data['word/document.xml'] = doc.encode('utf-8')

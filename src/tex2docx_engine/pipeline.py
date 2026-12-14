@@ -13,8 +13,9 @@ PEMBAGIAN PERAN MODUL (tidak saling menimpa):
 - pipeline.py              = PEMANFAATAN data (probe diparse sekali, diteruskan).
 - polish.py                = SANITASI OOXML murni (mengonsumsi probe, tanpa
                              mengukur; keputusan geometri = data TeX/fallback).
-- typography.py            = tipografi konstanta — FALLBACK saja saat probe
-                             tak ada (v0.5.1 akan turun pangkat penuh).
+- typography.py            = tipografi body dari PROBE (v0.5.1): w:line =
+                             baselineskip×20, firstLine = parindent×20 —
+                             konstanta lama hanya fallback probe absen.
 - graft.py                 = ORACLE PDF: paginasi + apa yang hanya bisa diukur
                              dari PDF; kebenaran visual tertinggi.
 
@@ -578,7 +579,7 @@ def _convert(workdir, main, out, font, tmp, keep, pdf='auto',
     p1 = os.path.join(tmp, 'p1.docx')
     p2 = os.path.join(tmp, 'p2.docx')
     polish.run(raw, p1, font, probe=probe)
-    typography.run(p1, p2, workdir, main)
+    typography.run(p1, p2, workdir, main, probe=probe)
     if not pdf_path:  # mode --no-pdf: akhiri di sini, tanpa graft
         shutil.copyfile(p2, out)
         print('[pipeline] mode --no-pdf: tanpa oracle PDF — paginasi hanya '
