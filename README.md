@@ -287,6 +287,8 @@ conversion doesn't stop the operations after it.
 | Vertical spacing | y-gap above each line vs page median (`pdftotext -bbox`) | `w:spacing w:before/after` (twips = pt × 20) |
 | First-line indent | first line x-offset from margin | strips false `w:firstLine` |
 | Lists | `.toc/.lot/.lof/.nls` entries + page numbers | regenerated paragraphs |
+| Running header/footer | repeated lines in the top/bottom page zones (any class — `\markboth`, `fancyhdr`, custom macros) | `word/header*.xml`/`word/footer*.xml` + `headerReference`, page number as a `PAGE` field, `titlePg`/`evenAndOddHeaders` when the PDF shows variant first/even pages, distances from measured positions |
+| Centering in two-column layouts | per-column line midpoints (column bounds from the PDF itself, full-width title region = contiguous mid-crossing run) | `w:jc w:val="center"` on section headings (`I. INTRODUCTION` centered like the PDF) |
 
 ## Honest limitations
 

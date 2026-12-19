@@ -19,6 +19,19 @@ dicocokkan ke paragraf DOCX dan diberi page-break.
   titik tengah baris mengelompok & tepi kiri menjauh dari margin; baris ber-celah
   antar-kata lebar (kolom tabel / nomor entri daftar di kanan) memisah blok, jadi
   judul di atas tabel tetap jadi blok sendiri. Bebas bahasa, bebas .cls, bebas kata.
+  Dokumen 2 kolom: oracle SADAR-KOLOM (v0.5.2) — heading di tengah kolom kiri/
+  kanan dihakimi terhadap pusat kolomnya SENDIRI (dulu alignment dimatikan total
+  di 2 kolom karena teks kolom salah dikira center); area judul penuh = rangkaian
+  kontigu baris menyeberang-mid (caption figure*/nomor footer tengah tidak lagi
+  menelan seluruh halaman jadi area 'top').
+- HEADER/FOOTER oracle (v0.5.2): running header/footer kelas APA PUN dipanen dari
+  baris berulang zona atas/bawah PDF (efek, bukan nama makro) dan ditanam sebagai
+  word/header*.xml + word/footer*.xml lengkap: nomor halaman jadi field PAGE
+  (cached result = nomor PDF), posisi kiri/tengah/kanan terukur, varian halaman
+  pertama -> titlePg, ganjil-genap beda -> evenAndOddHeaders, jarak w:header/
+  w:footer dari posisi terukur. Nomor halaman DISTRIP sebelum normalisasi chrome
+  — dulu baris header ber-nomor tak pernah terdeteksi berulang dan bocor ke
+  anchor/alignment/vgap sebagai konten (dokumen 2 kolom kehilangan SEMUA anchor).
 - WEIGHT oracle: bold judul dibaca dari NAMA FONT pdftohtml -xml (weight ada di
   nama PostScript: NimbusRomNo9L-Medi = bold-nya Times URW, *-Bold, CMBX*) —
   mapping style make4ht→docx kerap menjatuhkan bold judul. Bold ditanam pada
@@ -116,22 +129,59 @@ def run(PDF, SRC, DST, TOC=""):
     pages = [p for p in raw.split('\f') if p.strip()]
     total = len(pages)
 
+    def _roman(n):
+        """1..3999 -> romawi kecil (nomor halaman front matter skripsi)."""
+        out = ''
+        for v, s in ((1000, 'm'), (900, 'cm'), (500, 'd'), (400, 'cd'),
+                     (100, 'c'), (90, 'xc'), (50, 'l'), (40, 'xl'),
+                     (10, 'x'), (9, 'ix'), (5, 'v'), (4, 'iv'), (1, 'i')):
+            while n >= v:
+                out += s
+                n -= v
+        return out
+
+    def _strip_pageno(line, pno):
+        """Buang token nomor halaman (angka/romawi yang cocok halaman `pno`)
+        dari ujung kiri/kanan baris header/footer — nilainya berubah per
+        halaman, tanpa ini baris running-header tak PERNAH terdeteksi
+        'berulang' dan bocor ke anchor/alignment sebagai konten.
+        Return (side|None, teks_tanpa_nomor)."""
+        toks = line.split()
+        want = {str(pno), str(pno + 1), _roman(pno), _roman(pno + 1)}
+        n = len(toks)
+        for side, idx in (('right', n - 1), ('left', 0)):
+            # indeks ABSOLUT — idx negatif +1 (toks[-1+1:] = toks[0:]) malah
+            # mengambil SELURUH baris pada baris nomor-tunggal
+            if toks and toks[idx] in want:
+                rest = toks[:idx] + toks[idx + 1:]
+                return side, ' '.join(rest).strip()
+        return None, line.strip()
+
     head_foot = Counter()
     page_lines = []
-    for p in pages:
+    for pno, p in enumerate(pages, 1):
         lines = [l for l in p.split('\n') if l.strip()]
         page_lines.append(lines)
         for l in lines[:2] + lines[-2:]:
-            head_foot[norm(l)] += 1
+            _, txt = _strip_pageno(l, pno)
+            head_foot[norm(txt)] += 1
     REPEATED = {t for t, c in head_foot.items() if t and c >= max(3, total * 0.3)}
 
     def is_chrome(l):
         t = norm(l)
         return (not t) or (t in REPEATED) or re.fullmatch(r'[0-9ivxlcm]+', t)
 
+    def chrome_ln(L, pno):
+        """Chrome-check utk baris bbox: teks baris bbox masih MENGGANTUNG
+        nomor halaman (norm-nya tak pernah cocok REPEATED yang sudah distrip)
+        — strip dulu, lalu klasifikasi. Hanya untuk KLASIFIKASI; teks baris
+        untuk pencocokan tetap L['t'] apa adanya."""
+        return is_chrome(L['t']) or is_chrome(_strip_pageno(L['t'], pno + 1)[1])
+
     anchors = []
     for pno in range(1, total):
-        content = [l.strip() for l in page_lines[pno] if not is_chrome(l)]
+        content = [l.strip() for l in page_lines[pno]
+                   if not is_chrome(_strip_pageno(l, pno + 1)[1])]
         first = content[0] if content else ''
         second = content[1][:36] if len(content) > 1 else ''
         anchors.append((pno + 1, norm(first[:48]), norm(first[:24] + second)))
@@ -301,10 +351,12 @@ def run(PDF, SRC, DST, TOC=""):
             L['gap'] = max((b[0] - a[1] for a, b in zip(wsx, wsx[1:])), default=0.0)
         return lines
 
-    bpages, page_w = [], []
+    bpages, page_w, page_h = [], [], []
     for chunk in re.split(r'<page ', bbox)[1:]:
-        pw_cur = float(re.match(r'width="([\d.]+)"', chunk).group(1))
+        mpw = re.match(r'width="([\d.]+)"\s+height="([\d.]+)"', chunk)
+        pw_cur = float(mpw.group(1))
         page_w.append(pw_cur)
+        page_h.append(float(mpw.group(2)))
         ws = re.findall(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" '
                         r'yMax="([\d.]+)">([^<]*)</word>', chunk)
         # Baris = kata dengan overlap vertikal >= 40% tinggi yang lebih pendek.
@@ -313,28 +365,34 @@ def run(PDF, SRC, DST, TOC=""):
         # sendiri — menimbulkan lubang gap palsu di tengah paragraf.)
         words = [(float(a), float(b), float(c), float(d), e) for a, b, c, d, e in ws]
         if is_twocol:
-            # Dokumen 2 kolom: pisahkan header penuh (melintasi tengah halaman),
-            # kolom kiri (x1 <= mid_x + 6), dan kolom kanan (x0 >= mid_x - 6)
-            # agar kata kolom kiri & kanan pada y yang sama tidak tergabung jadi
-            # satu baris palsu selebar halaman.
+            # Dokumen 2 kolom: pisahkan area judul penuh (melintasi tengah
+            # halaman), kolom kiri, dan kolom kanan agar kata kolom kiri & kanan
+            # pada y yang sama tidak tergabung jadi satu baris palsu selebar
+            # halaman. Area judul = RANGKAIAN KONTIGU baris menyeberang-mid mulai
+            # yang pertama (judul/author hal. 1) — dulu SEMUA baris menyeberang
+            # dijumlahkan: caption figure* di tengah halaman / nomor footer
+            # tengah ikut mengembangkan span hingga MENELAN SELURUH HALAMAN
+            # jadi area 'top' (teks badan tak pernah masuk kolom).
             mid_x = pw_cur / 2.0
             raw_lines = _group_words_to_lines(words)
             span_y_max = -1.0
             for L in raw_lines:
-                # Baris header penuh: ada kata yang melintasi mid_x atau lebar
-                # tanpa celah gutter lebar (mis. judul/author di atas hal. 1)
-                crosses = any(a < mid_x < b for a, b, _ in L['words'])
-                if crosses and L['gap'] < 25:
-                    span_y_max = max(span_y_max, L['y1'])
+                if not any(a < mid_x < b for a, b, _ in L['words']):
+                    if span_y_max > 0:
+                        break                     # rangkaian top putus
+                    continue                      # belum masuk area top
+                if span_y_max > 0 and L['y0'] > span_y_max + 60:
+                    break                         # celah > 60pt = blok lain
+                span_y_max = max(span_y_max, L['y1'])
             top_w = [w for w in words if w[3] <= span_y_max + 2] if span_y_max > 0 else []
             rest_w = [w for w in words if w[3] > span_y_max + 2] if span_y_max > 0 else words
             left_w = [w for w in rest_w if (w[0] + w[2]) / 2.0 < mid_x]
             right_w = [w for w in rest_w if (w[0] + w[2]) / 2.0 >= mid_x]
-            lines = (_group_words_to_lines(top_w)
-                     + _group_words_to_lines(left_w)
-                     + _group_words_to_lines(right_w))
+            lines = ([dict(L, col='top') for L in _group_words_to_lines(top_w)]
+                     + [dict(L, col='left') for L in _group_words_to_lines(left_w)]
+                     + [dict(L, col='right') for L in _group_words_to_lines(right_w)])
         else:
-            lines = _group_words_to_lines(words)
+            lines = [dict(L, col='full') for L in _group_words_to_lines(words)]
         bpages.append(lines)
 
     # FONT oracle (pdftohtml -xml): weight bold ada di NAMA PostScript font yang
@@ -423,19 +481,44 @@ def run(PDF, SRC, DST, TOC=""):
     # kolom teks GLOBAL (median antar halaman): margin per-halaman dari min/max
     # baris konten mudah bias — halaman daftar/tabel punya entri sampai ke kanan
     # sehingga pusatnya bergeser dan judulnya sendiri tampak 'tidak di tengah'.
-    # Halaman badan dominan, mediannya stabil.
-    page_cols = [((lambda cl, cr: ((cl + cr) / 2, cr - cl))(
-        min(L['x0'] for L in c), max(L['x1'] for L in c)))
-        for c in ([L for L in ln if not is_chrome(L['t'])] for ln in bpages)
-        if len(c) >= 3]
+    # Halaman badan dominan, mediannya stabil. Dokumen 2 kolom: statistik
+    # PER-KOLOM terpisah — pusat halaman BUKAN pusat kolom; heading
+    # 'I. INTRODUCTION' di tengah kolom kiri hanya dikenali terhadap pusat
+    # kolomnya sendiri (dulu alignment oracle dimatikan total di 2 kolom
+    # karena tanpa ini teks kolom kanan salah dikira center).
+    def _median_cols(colname):
+        pcs = []
+        for pno, ln in enumerate(bpages):
+            c = [L for L in ln
+                 if L.get('col') == colname and not chrome_ln(L, pno)]
+            if len(c) >= 3:
+                cl = min(L['x0'] for L in c)
+                cr = max(L['x1'] for L in c)
+                pcs.append(((cl + cr) / 2, cr - cl))
+        if not pcs:
+            return None
+        pcs.sort()
+        return pcs[len(pcs) // 2]
+
+    page_cols = []
+    for pno, ln in enumerate(bpages):
+        c = [L for L in ln if L.get('col', 'full') == 'full'
+             and not chrome_ln(L, pno)]
+        if len(c) >= 3:
+            page_cols.append(((min(L['x0'] for L in c) + max(L['x1'] for L in c))
+                              / 2, max(L['x1'] for L in c) - min(L['x0'] for L in c)))
     page_cols.sort()
     if page_cols:
         col_c, col_w = page_cols[len(page_cols) // 2]
+    elif is_twocol and page_w:
+        col_c, col_w = page_w[0] / 2.0, page_w[0] * 0.8   # pusat halaman
     else:
         col_c, col_w = 0.0, 1.0
     col_l = col_c - col_w / 2
+    col_geo = ({'left': _median_cols('left'), 'right': _median_cols('right')}
+               if is_twocol else {})
     for pno, lines in enumerate(bpages):
-        content = [L for L in lines if not is_chrome(L['t'])]
+        content = [L for L in lines if not chrome_ln(L, pno)]
         if not content:
             continue
         blocks, cur = [], []
@@ -468,7 +551,23 @@ def run(PDF, SRC, DST, TOC=""):
             if sub:
                 subs.append(sub)
             for si, sb in enumerate(subs):
-                lefts = [L['x0'] - col_l for L in sb]
+                # resolusi kolom sub-blok: semua baris HARUS satu kolom —
+                # sub campur kiri/kanan/top (artefak penggabungan) tak dihakimi
+                cols = {L.get('col', 'full') for L in sb}
+                if len(cols) != 1:
+                    continue
+                ck = cols.pop()
+                if ck in ('left', 'right'):
+                    g = col_geo.get(ck)
+                    if not g:
+                        continue           # statistik kolom tak terbentuk
+                    c_c, c_w = g
+                elif ck == 'top':
+                    c_c, c_w = page_w[pno] / 2.0, page_w[pno] * 0.8
+                else:
+                    c_c, c_w = col_c, col_w
+                c_l = c_c - c_w / 2
+                lefts = [L['x0'] - c_l for L in sb]
                 mids = [(L['x0'] + L['x1']) / 2 for L in sb]
                 med = sorted(mids)[len(mids) // 2]
                 dev = max(abs(m - med) for m in mids)
@@ -481,16 +580,16 @@ def run(PDF, SRC, DST, TOC=""):
                     # tengah mustahil MULAI di dekat margin (x0 >= pusat - w/2),
                     # maka baris terakhir pendek paragraf rata-kiri yang kebetulan
                     # berakhir di pusat ditolak oleh syarat tepi kirinya.
-                    if (maxw > 0.7 * col_w or abs(mids[0] - col_c) > 6
-                            or lefts[0] < 0.12 * col_w):
+                    if (maxw > 0.7 * c_w or abs(mids[0] - c_c) > 6
+                            or lefts[0] < 0.12 * c_w):
                         continue
                 else:
                     # blok ~ selebar kolom (>= 0.85 kolom) biasanya paragraf
                     # justify yang kebetulan mid-nya seimbang — tapi judul panjang
                     # yang benar-benar center presisi (mid == pusat kolom ±3pt di
                     # SEMUA barisnya) tetap boleh
-                    tight = max(abs(m - col_c) for m in mids) <= 3
-                    if (maxw > 0.85 * col_w and not tight) or abs(med - col_c) > 12:
+                    tight = max(abs(m - c_c) for m in mids) <= 3
+                    if (maxw > 0.85 * c_w and not tight) or abs(med - c_c) > 12:
                         continue
                     # baris di margin (indent kecil, varian sempit) = paragraf biasa
                     if min(lefts) <= 2 and var < 5:
@@ -498,8 +597,8 @@ def run(PDF, SRC, DST, TOC=""):
                     # rata tengah = tepi kiri bervariasi; blok sempit indent-stabil
                     # (mis. blok dedikasi di halaman judul) boleh bila jauh dari
                     # margin & mid-nya di sekitar pusat kolom
-                    ok_narrow = (min(lefts) >= 25 and maxw <= 0.8 * col_w and
-                                 abs(med - col_c) <= 12)
+                    ok_narrow = (min(lefts) >= 25 and maxw <= 0.8 * c_w and
+                                 abs(med - c_c) <= 12)
                     # judul lebar multi-baris (halaman judul): tepi kirinya nyaris
                     # seragam persis seperti justify, tapi mid-nya presisi di pusat
                     if not (var >= 5 or ok_narrow or (tight and min(lefts) > 2)):
@@ -546,10 +645,6 @@ def run(PDF, SRC, DST, TOC=""):
                     if tgt is not None:
                         break
                 if tgt is None:
-                    continue
-                if is_twocol and (twocol_start_j is None or tgt >= twocol_start_j):
-                    # Di area 2 kolom, matikan alignment oracle lintas-halaman
-                    # penuh agar teks kolom kiri/kanan tidak salah dikira center.
                     continue
                 # make4ht memetakan \chapter ke paragraf bernomor (numPr) — pada
                 # judul itu murni artefak struktur; buang agar bisa ditanam jc
@@ -633,7 +728,7 @@ def run(PDF, SRC, DST, TOC=""):
         fl = floors.get(pno + 1, 0)
         if fl > vcur:
             vcur = fl
-        content = [L for L in lines if not is_chrome(L['t'])]
+        content = [L for L in lines if not chrome_ln(L, pno)]
         if len(content) < 2:
             continue
         page_left = min(L['x0'] for L in content)   # margin kiri teks halaman ini
@@ -682,6 +777,260 @@ def run(PDF, SRC, DST, TOC=""):
             vcur = tgt
 
     doc = ''.join(v for _, v in segs)
+
+    # ---------- 6. PANEN HEADER/FOOTER + nomor halaman (field PAGE) ----------
+    # Baris berulang di zona atas/bawah halaman = running header/footer kelas
+    # APA PUN (\markboth, fancyhdr, scrlayer, macro .cls — dibaca dari EFEK
+    # PDF, bukan nama makro). Nomor halaman dipisah dari teks lalu ditanam
+    # ulang sebagai field PAGE (cached result = nomor PDF); posisi kiri/tengah/
+    # kanan, varian halaman pertama (titlePg) dan ganjil-genap
+    # (evenAndOddHeaders) diukur dari geometri, bukan dikonfigurasi. Ukuran
+    # font header = tinggi baris terukur. Bila LibreOffice sudah membawa
+    # header/footer sendiri, panenan dilewati (tidak menimpa).
+    n_hf = 0
+    hf_log = []
+    if '<w:headerReference' not in doc and '<w:footerReference' not in doc:
+        def esc(s):
+            return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+        def zone(lines, where, pno):
+            """Baris teks di ZONA header/footer: di atas baris konten pertama /
+            di bawah baris konten terakhir (konten = bukan chrome). pno WAJIB
+            parameter — closure ke variabel loop lain mengambil nilai basi
+            (sisa iterasi vgap = halaman terakhir)."""
+            content = [L for L in lines if not chrome_ln(L, pno)]
+            if not content:
+                return []
+            if where == 'top':
+                lim = min(L['y0'] for L in content)
+                return [L for L in lines if L['t'] and L['y1'] <= lim - 2]
+            lim = max(L['y1'] for L in content)
+            return [L for L in lines if L['t'] and L['y0'] >= lim + 2]
+
+        def rec_of(pno, zl, where):
+            """Resep satu halaman: teks (tanpa nomor), posisi nomor, perataan,
+            tinggi baris (ukuran font), jarak dari tepi halaman."""
+            if not zl:
+                return {'text': '', 'side': None, 'align': 'left', 'h': 0.0,
+                        'dist': None}
+            text = ' '.join(L['t'] for L in zl).strip()
+            side, txt = _strip_pageno(text, pno + 1)
+            x0 = min(L['x0'] for L in zl)
+            x1 = max(L['x1'] for L in zl)
+            mid = (x0 + x1) / 2
+            if not txt and re.fullmatch(
+                    r'[\divxlcm\s]+', re.sub(r'\s+', '', text) or ' '):
+                # baris nomor TUNGGAL — posisinya diukur dari geometri, bukan
+                # dari posisi token (nomor tengah footer _strip_pageno
+                # melabelinya 'right' karena token terakhir)
+                side = 'center' if abs(mid - col_c) <= 18 else \
+                    ('right' if mid > col_c else 'left')
+            align = 'left'
+            if txt and side == 'left':
+                align = 'right'                  # teks di kanan, nomor di kiri
+            elif txt and abs(mid - col_c) <= 18 and (x1 - x0) < 0.6 * col_w:
+                align = 'center'
+            elif not txt and side == 'right':
+                align = 'right'
+            elif not txt and side == 'center':
+                align = 'center'
+            if where == 'top':
+                dist = zl[0]['y0']
+            else:
+                dist = page_h[pno] - max(L['y1'] for L in zl)
+            return {'text': txt, 'side': side, 'align': align,
+                    'h': max(L['y1'] - L['y0'] for L in zl),
+                    'dist': max(240, min(3600, int(round(dist * 20))))}
+
+        def variants(recs):
+            """Klasifikasi varian terukur: default = mayoritas halaman BER-
+            header (>= 30%); halaman 1 beda -> first (titlePg); mayoritas
+            ganjil != mayoritas genap -> evenAndOddHeaders."""
+            def k(r):
+                return (norm(r['text']), r['side'] or '', r['align'])
+
+            def maj(rs, lo):
+                c = Counter(k(r) for r in rs)
+                if not c:
+                    return None
+                mk, mc = c.most_common(1)[0]
+                if mc < lo:
+                    return None
+                return next(r for r in rs if k(r) == mk)
+
+            dflt = maj([r for r in recs if r['text'] or r['side']],
+                       max(3, int(total * 0.3)))
+            if dflt is None:
+                return None
+            first = recs[0] if k(recs[0]) != k(dflt) else None
+            odd = maj(recs[2::2], max(2, int(total * 0.15)))
+            even = maj(recs[1::2], max(2, int(total * 0.15)))
+            eo = bool(odd and even and k(odd) != k(even))
+            return {'dflt': dflt, 'first': first,
+                    'odd': odd if eo else None, 'even': even if eo else None,
+                    'eo': eo}
+
+        hdr = variants([rec_of(p, zone(ln, 'top', p), 'top')
+                        for p, ln in enumerate(bpages)])
+        ftr = variants([rec_of(p, zone(ln, 'bottom', p), 'bottom')
+                        for p, ln in enumerate(bpages)])
+
+        sect_all = re.findall(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', doc, re.S)
+        tabw = 0
+        if sect_all:
+            s0 = sect_all[-1]
+            mpw = re.search(r'<w:pgSz[^>]*\bw:w="(\d+)"', s0)
+            ml = re.search(r'\bw:left="(\d+)"', s0)
+            mr = re.search(r'\bw:right="(\d+)"', s0)
+            if mpw and ml and mr:
+                tabw = int(mpw.group(1)) - int(ml.group(1)) - int(mr.group(1))
+
+        def register(kind, idx, xml):
+            name = f'word/{kind}{idx}.xml'
+            data[name] = xml.encode('utf-8')
+            ctype = ('application/vnd.openxmlformats-officedocument.'
+                     f'wordprocessingml.{kind}+xml')
+            ct = data['[Content_Types].xml'].decode('utf-8')
+            if f'/{name}"' not in ct:
+                ct = ct.replace('</Types>', f'<Override PartName="/{name}" '
+                                f'ContentType="{ctype}"/></Types>')
+                data['[Content_Types].xml'] = ct.encode('utf-8')
+            rid = f'rIdT2d{kind[0]}{idx}'
+            rels = data['word/_rels/document.xml.rels'].decode('utf-8')
+            rels = rels.replace(
+                '</Relationships>',
+                f'<Relationship Id="{rid}" Type="http://schemas.'
+                f'openxmlformats.org/officeDocument/2006/relationships/{kind}" '
+                f'Target="{kind}{idx}.xml"/></Relationships>')
+            data['word/_rels/document.xml.rels'] = rels.encode('utf-8')
+            return rid
+
+        RPR = lambda sz: (f'<w:rPr><w:rFonts w:ascii="Times New Roman" '
+                          f'w:hAnsi="Times New Roman"/><w:sz w:val="{sz}"/>'
+                          f'<w:szCs w:val="{sz}"/></w:rPr>')
+
+        def hf_para(r, tabw):
+            """Paragraf header/footer dari resep terukur — teks + field PAGE
+            di posisi nomornya (tab kanan utk header klasik kiri+nomor).
+            Resep kosong (halaman pertama tanpa header) -> <w:p/> hampa."""
+            sz = max(12, min(28, int(round(r['h'] * 2)))) if r['h'] else 16
+            page = (f'<w:fldSimple w:instr=" PAGE "><w:r>{RPR(sz)}'
+                    f'<w:t>1</w:t></w:r></w:fldSimple>')
+            ppr = ''
+            if r['side'] == 'right' and tabw:
+                ppr += f'<w:tabs><w:tab w:val="right" w:pos="{tabw}"/></w:tabs>'
+            jc = {'center': '<w:jc w:val="center"/>',
+                  'right': '<w:jc w:val="right"/>', 'left': ''}[r['align']]
+            if jc:
+                ppr += jc
+            text_run = ('' if not r['text'] else
+                        f'<w:r>{RPR(sz)}<w:t xml:space="preserve">'
+                        f'{esc(r["text"])}</w:t></w:r>')
+            tab_run = ('<w:r><w:tab/></w:r>'
+                       if r['side'] == 'right' and r['text'] and tabw else '')
+            if r['side'] == 'left':
+                runs = page + text_run       # nomor kiri, teks mengikuti
+            else:
+                runs = text_run + tab_run + (page if r['side'] else '')
+            if not runs:
+                return '<w:p/>'
+            return f'<w:p><w:pPr>{ppr}</w:pPr>{runs}</w:p>'
+
+        def hf_xml(paras, kind):
+            tag = 'hdr' if kind == 'header' else 'ftr'
+            return (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    f'<w:{tag} xmlns:w="http://schemas.openxmlformats.org/'
+                    f'wordprocessingml/2006/main">{"".join(paras)}</w:{tag}>')
+
+        def add_titlepg(s):
+            """titlePg = sesudah cols/formProt, sebelum vAlign/textDirection/
+            docGrid (urutan skema CT_SectPr)."""
+            if '<w:titlePg' in s:
+                return s
+            m = re.search(r'<w:(?:vAlign|noEndnote|textDirection|biDi|'
+                          r'rtlGutter|docGrid|printerSettings)\b', s)
+            at = m.start() if m else s.find('</w:sectPr>')
+            return s[:at] + '<w:titlePg/>' + s[at:]
+
+        plans = []
+        for kind, var in (('header', hdr), ('footer', ftr)):
+            if not var:
+                continue
+            specs = [('default', var['odd'] if var['eo'] else var['dflt'])]
+            if var['eo']:
+                specs.append(('even', var['even']))
+            if var['first'] is not None:
+                specs.append(('first', var['first']))
+            refs = [(kind, typ, register(kind, i, hf_xml([hf_para(rec, tabw)],
+                                                         kind)))
+                    for i, (typ, rec) in enumerate(specs, 1)]
+            plans.append((kind, refs, var))
+
+        if plans:
+            # namespace r wajib di root utk r:id headerReference
+            if 'xmlns:r=' not in doc[:doc.find('<w:body>')]:
+                doc = doc.replace(
+                    '<w:document ',
+                    '<w:document xmlns:r="http://schemas.openxmlformats.org/'
+                    'officeDocument/2006/relationships" ', 1)
+
+            def ins_refs(m):
+                s = m.group(0)
+                if '<w:headerReference' in s or '<w:footerReference' in s:
+                    return s
+                allr = ''.join(f'<w:{k}Reference w:type="{t}" r:id="{rid}"/>'
+                               for k, t, rid in refs_all)
+                # headerReference/footerReference = anak TERAWAL sectPr
+                # (urutan skema CT_SectPr, sebelum footnotePr)
+                start = s.index('>', s.index('<w:sectPr')) + 1
+                return s[:start] + allr + s[start:]
+
+            refs_all = [r for _, rs, _ in plans for r in rs]
+            doc = re.sub(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', ins_refs, doc,
+                         flags=re.S)
+
+            # titlePg milik SECTION PEMBUKA (memuat halaman 1)
+            if any(v['first'] is not None for _, _, v in plans):
+                mfirst = re.search(r'<w:sectPr\b[^>]*>.*?</w:sectPr>', doc, re.S)
+                doc = (doc[:mfirst.start()] + add_titlepg(mfirst.group(0))
+                       + doc[mfirst.end():])
+
+            # jarak header/footer pgMar = posisi terukur PDF
+            for kind, var in (('header', hdr), ('footer', ftr)):
+                if not var or var['dflt']['dist'] is None:
+                    continue
+                attr = f'w:{kind}'
+                val = var['dflt']['dist']
+
+                def upd(m):
+                    s = m.group(0)
+                    if f'{attr}="' in s:
+                        return re.sub(attr + r'="\d+"', f'{attr}="{val}"', s)
+                    return s.replace('/>', f' {attr}="{val}"/>')
+
+                doc = re.sub(r'<w:pgMar\b[^>]*/>', upd, doc)
+
+            # header ganjil != genap -> settings.xml evenAndOddHeaders
+            # (sebelum w:compat bila ada — urutan skema CT_Settings)
+            if any(v['eo'] for _, _, v in plans):
+                st = data.get('word/settings.xml')
+                if st is not None:
+                    s = st.decode('utf-8')
+                    if '<w:evenAndOddHeaders' not in s:
+                        mc = re.search(r'<w:compat\b[^>]*/?>', s)
+                        at = mc.start() if mc else s.rfind('</w:settings>')
+                        s = s[:at] + '<w:evenAndOddHeaders/>' + s[at:]
+                        data['word/settings.xml'] = s.encode('utf-8')
+
+            n_hf = len(plans)
+            hf_log = []
+            for kind, var in (('header', hdr), ('footer', ftr)):
+                if var:
+                    varn = ' (+first)' if var['first'] is not None else ''
+                    varn += ' (+even/odd)' if var['eo'] else ''
+                    hf_log.append(f'{kind}: "{var["dflt"]["text"][:32]}"'
+                                  f'{varn}')
+
     data['word/document.xml'] = doc.encode('utf-8')
     with zipfile.ZipFile(DST, 'w', zipfile.ZIP_DEFLATED) as z:
         for n, b in data.items():
@@ -700,6 +1049,8 @@ def run(PDF, SRC, DST, TOC=""):
     if vgap_log:
         print(f'[graft] contoh jarak       : {", ".join(vgap_log)}')
     print(f'[graft] jarak >= 40pt      : {n_vbig} dilewati (area gambar/tabel)')
+    for line in hf_log:
+        print(f'[graft] header/footer      : {line} (field PAGE dari oracle)')
 
 
 def main(argv=None):
