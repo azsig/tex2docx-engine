@@ -447,7 +447,7 @@ def run(SRC, DST, BASE, TOCBASE, probe=None):
     PROSE_RE = re.compile(r'PENGANTAR|PRAKATA|FOREWORD|PERSEMBAHAN|DEDICAT|MOTTO|'
                           r'INTISARI|ABSTRAK|ABSTRACT|RINGKASAN|R[ÉE]SUM[ÉE]', re.I)
 
-    n_prose = n_letter = n_body = n_list = 0
+    n_prose = n_letter = n_body = n_list = n_bib = 0
     sec_prose = False
     for k in pidx():
         t = ptext(segs[k][1])
@@ -463,6 +463,11 @@ def run(SRC, DST, BASE, TOCBASE, probe=None):
                      ('<w:numPr>' in raw or
                       bool(re.search(r'<w:pStyle w:val="[^"]*(?:enum|list|itemize)',
                                      raw))))
+        # entri pustaka (Pbibitem/bibitem/Bibliography — style apapun yang
+        # mengandung 'bib'): hanging indent style (start+hanging, mis. 567)
+        # wajib utuh — firstLine paragraf TERJUMLAH dengan start style saat
+        # dirender Word sehingga [1] menjorok ganda di kolom
+        bib_para = bool(re.search(r'<w:pStyle w:val="[^"]*bib', raw, re.I))
         if i_bab1 is not None and k >= i_bab1:
             # ----- isi BAB: indent 3em + 1.5 spasi -----
             if in_protected(k) or k in generated:
@@ -480,6 +485,10 @@ def run(SRC, DST, BASE, TOCBASE, probe=None):
                 # ditambah-kan saat jc absen, Insideitemize tetap rata kiri).
                 segs[k][1] = upsert_ppr(raw, [LINE_15, JC_BOTH])
                 n_list += 1
+                continue
+            if bib_para:
+                segs[k][1] = upsert_ppr(raw, [LINE_15, JC_BOTH])
+                n_bib += 1
                 continue
             if len(t) < 60:
                 continue
@@ -508,6 +517,10 @@ def run(SRC, DST, BASE, TOCBASE, probe=None):
                 segs[k][1] = upsert_ppr(raw, [LINE_15, JC_BOTH])
                 n_list += 1
                 continue
+            if bib_para:
+                segs[k][1] = upsert_ppr(raw, [LINE_15, JC_BOTH])
+                n_bib += 1
+                continue
             if len(t) < 60:
                 continue
             if sec_prose:
@@ -535,6 +548,7 @@ def run(SRC, DST, BASE, TOCBASE, probe=None):
     log.append(f'front matter surat   : {n_letter} (spacing antar paragraf)')
     log.append(f'isi BAB ditata       : {n_body} (indent + spasi baris + justify)')
     log.append(f'paragraf list ditata : {n_list} (spasi baris + justify, indent list utuh)')
+    log.append(f'entri pustaka ditata : {n_bib} (spasi baris + justify, hanging indent utuh)')
 
     doc = ''.join(v for _, v in segs)
     data['word/document.xml'] = doc.encode('utf-8')

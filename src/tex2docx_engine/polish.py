@@ -28,6 +28,58 @@ MAX_W_CM, MAX_H_CM, LOGO_CM = 14.3, 18.0, 5.5
 PARA_RX = re.compile(r'<w:p\b[^>]*?(?:/>|>.*?</w:p>)', re.S)
 IN_PT = 72.27   # inci TeX (pt asli) — basis konvensi margin LaTeX
 
+# indent kiri+kanan artefak ooffice.4ht di abstract/kata kunci (1701 dxa
+# ~ 3cm) — direset baik di style MAUPUN paragraf (direct formatting
+# paragraf MENANG atas style, style saja tidak cukup)
+ABS_STYLE_RX = re.compile(
+    r'w:styleId="[^"]*(?:abstract|keywords?)[^"]*"|'
+    r'<w:name w:val="[^"]*(?:abstract|keywords?)[^"]*"', re.I)
+
+
+def _ind_zero(im):
+    """Nolkan indent kiri+kanan <w:ind> (artefak 1701 dxa); properti lain
+    (firstLine/hanging) dipertahankan."""
+    attrs = re.sub(r'\s+w:(?:start|end|left|right)="[^"]*"', '', im.group(1))
+    return f'<w:ind{attrs}/>'
+
+
+def _rpr_set_sz(blk, half):
+    """Set <w:sz>/<w:szCs> pada blok yang memuat satu <w:rPr> — ukuran
+    \normalsize kelas (probe). sz ditanam sesudah rFonts (urutan skema
+    CT_RPr); sz/szCs lama dibuang dulu; properti lain (lang dsb.) utuh."""
+    m = re.search(r'<w:rPr>((?:(?!</w:rPr>).)*)</w:rPr>', blk, re.S)
+    if not m:
+        return blk
+    inner = re.sub(r'<w:sz\b[^>]*/>|<w:szCs\b[^>]*/>', '', m.group(1))
+    el = f'<w:sz w:val="{half}"/><w:szCs w:val="{half}"/>'
+    mr = re.search(r'<w:rFonts\b[^>]*/>', inner)
+    if mr:
+        inner = inner[:mr.end()] + el + inner[mr.end():]
+    else:
+        inner = el + inner
+    return blk[:m.start(1)] + inner + blk[m.end(1):]
+
+
+def _body_fontsize(styles, fs_pt):
+    """docDefaults rPrDefault + style Normal mengikuti \\normalsize kelas —
+    LO default 12pt membuat body kelas 10pt (IEEEtran) melar 20% dan
+    references 8pt tampak jomplang. Style lain (Heading/Abstract dsb.)
+    ber-sz eksplisit tidak tersentuh. Return (styles, half|None)."""
+    if not (5 <= fs_pt <= 40):
+        return styles, None
+    half = int(round(fs_pt * 2))
+    mdd = re.search(r'<w:rPrDefault>((?:(?!</w:rPrDefault>).)*)'
+                    r'</w:rPrDefault>', styles, re.S)
+    if mdd:
+        styles = (styles[:mdd.start()] + _rpr_set_sz(mdd.group(0), half)
+                  + styles[mdd.end():])
+    for sm in re.finditer(r'<w:style\b[^>]*>.*?</w:style>', styles, re.S):
+        blk = sm.group(0)
+        if re.search(r'w:styleId="Normal"', blk):
+            styles = styles.replace(blk, _rpr_set_sz(blk, half), 1)
+            break
+    return styles, half
+
 
 def _probe_page_geom(probe, pg_sz, pg_mar):
     """pgSz/pgMar dari register probe LaTeX (<main>.t2dprobe, dipancarkan
@@ -58,6 +110,13 @@ def _probe_page_geom(probe, pg_sz, pg_mar):
     lm = IN_PT + odm
     tp = IN_PT + tmg + hh + hs
     rm = pw - lm - tw
+    # Fallback SIMETRIS: latex.4ht mereset \oddsidemargin ke 0 di jalur
+    # make4ht (proleh preamble cfg bisa terjadi SEBELUM kelas menetapkan
+    # miliknya) — state mustahil sah: kiri 1in penuh + kanan nyaris nol
+    # (IEEEtran: 1445 vs 520 dxa, halaman miring ke kanan). Layout TeX yang
+    # benar selalu menaruh textwidth di tengah kertas -> lm = rm.
+    if abs(odm) < 0.05 and rm < 0.6 * lm:
+        lm = rm = (pw - tw) / 2
     bm = ph - tp - th
     if min(lm, rm, tp, bm) <= 0 or tw <= 0 or th <= 0:
         return pg_sz, pg_mar
@@ -223,6 +282,23 @@ def run(SRC, DST, FONT='Times New Roman', probe=None):
     doc = unify_font(doc)
     styles = unify_font(styles)
     log.append(f'font diseragamkan       : {FONT} (document.xml + styles.xml)')
+
+    # Ukuran body dari probe (\normalsize kelas) -> docDefaults + style
+    # Normal: LO default 12pt membuat body kelas 10pt (IEEEtran) melar 20%
+    # dan references 8pt tampak jomplang berbanding terbalik.
+    fs_pt = None
+    if probe:
+        mfs = re.match(r'(-?[\d.]+)pt$',
+                       re.split(r'\s+(?:plus|minus)\b',
+                                str(probe.get('fontsize', '')).strip())[0])
+        if mfs:
+            fs_pt = float(mfs.group(1))
+    half_sz = None
+    if fs_pt is not None:
+        styles, half_sz = _body_fontsize(styles, fs_pt)
+        if half_sz:
+            log.append(f'fontsize body            : {fs_pt:g}pt (probe) -> '
+                       f'docDefaults/Normal w:sz={half_sz}')
 
     # ---------- 3. Ukuran gambar ----------
     def fix_extents(d):
@@ -593,31 +669,38 @@ def run(SRC, DST, FONT='Times New Roman', probe=None):
     if applied_2col:
         log.append('tata letak 2 kolom       : continuous section break + <w:cols w:num="2"/>')
 
-        # Style Abstract bawaan ooffice.4ht membawa indent kiri+kanan 1701 dxa
-        # (±3 cm) — layak di 1 kolom penuh, tetapi di kolom ~8 cm abstrak
-        # menjadi celah ~2 cm. Direset agar abstrak mengalir selebar kolom.
+        # Style + PARAGRAF abstract/keywords membawa indent kiri+kanan 1701
+        # dxa (~3 cm) artefak ooffice.4ht — di kolom ~8 cm abstrak menjadi
+        # celah ~2 cm. Direct formatting paragraf MENANG atas style (v0.5.0.1
+        # hanya mereset styles.xml — paragraf masih kurus ~3cm dan melar
+        # menyeberang kolom kanan), jadi keduanya wajib direset.
         n_absind = [0]
 
-        def _reset_abstract_ind(sm):
+        def _reset_abs_style(sm):
             blk = sm.group(0)
-            if not re.search(r'w:styleId="[^"]*abstract[^"]*"|'
-                             r'<w:name w:val="[^"]*abstract[^"]*"', blk, re.I):
+            if not ABS_STYLE_RX.search(blk):
                 return blk
-
-            def _zero(im):
-                attrs = re.sub(r'\s+w:(?:start|end|left|right)="[^"]*"', '',
-                               im.group(1))
-                return f'<w:ind{attrs}/>'
-
-            new, k = re.subn(r'<w:ind\b([^>]*)/>', _zero, blk)
+            new, k = re.subn(r'<w:ind\b([^>]*)/>', _ind_zero, blk)
             n_absind[0] += k
             return new
 
-        styles = re.sub(r'<w:style\b[^>]*>.*?</w:style>', _reset_abstract_ind,
+        styles = re.sub(r'<w:style\b[^>]*>.*?</w:style>', _reset_abs_style,
                         styles, flags=re.S)
+
+        def _reset_abs_para(pm):
+            raw = pm.group(0)
+            if not re.search(r'<w:pStyle w:val="[^"]*(?:abstract|keywords?)'
+                             r'[^"]*"', raw, re.I):
+                return raw
+            new, k = re.subn(r'<w:ind\b([^>]*)/>', _ind_zero, raw)
+            if k:
+                n_absind[0] += k
+            return new
+
+        doc = re.sub(PARA_RX, _reset_abs_para, doc)
         if n_absind[0]:
             log.append(f'indent Abstract direset  : {n_absind[0]} w:ind '
-                       '(1701 dxa kiri+kanan tak muat di kolom)')
+                       '(style + direct paragraf; 1701 dxa tak muat di kolom)')
 
         # gridCol tabel persamaan 3 kolom digulirkan ke lebar SATU kolom:
         # grid bawaan (1088|6894|1088 ≈ 16 cm) dibangun untuk halaman penuh.

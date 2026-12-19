@@ -117,8 +117,8 @@ def test_t2dcfg_neg_guard_patch_probe_smallcaps():
     assert '\\immediate\\closeout\\tdprobeout' in cfg
     for k in ('paperwidth', 'paperheight', 'textwidth', 'textheight',
               'columnsep', 'columnwidth', 'parindent', 'baselineskip',
-              'oddsidemargin', 'topmargin', 'headheight', 'headsep',
-              'footskip'):
+              'parskip', 'fontsize', 'oddsidemargin', 'topmargin',
+              'headheight', 'headsep', 'footskip'):
         assert f'{k}=' in cfg, k
     # margin & kolom dari hasil PROLEH PREAMBLE — nilai begin-document sudah
     # dipalsukan \onecolumn bawaan IEEEtran.4ht (oddsidemargin=0,
