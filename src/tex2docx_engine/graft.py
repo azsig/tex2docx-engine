@@ -165,7 +165,16 @@ def run(PDF, SRC, DST, TOC=""):
         for l in lines[:2] + lines[-2:]:
             _, txt = _strip_pageno(l, pno)
             head_foot[norm(txt)] += 1
-    REPEATED = {t for t, c in head_foot.items() if t and c >= max(3, total * 0.3)}
+    # ambang 'berulang': >= 30% halaman (ceil) & >= 3 — KECUALI dokumen
+    # 2 halaman: kemunculan 2x = 100% halaman (running header paper pendek —
+    # mis. IEEE SENSORS JOURNAL... di KEDUA halaman; dulu ambang 3 membuat
+    # header tak pernah terdeteksi: chrome kosong -> zona header kosong ->
+    # header tak ditanam DAN anchor page-break hilang). Dokumen 1 halaman
+    # sengaja tetap tanpa header: kemunculan tunggal tak bisa dibedakan dari
+    # konten lewat repetisi (pemisahan zona geometris dari probe = rerencana
+    # v0.6.0).
+    min_rep = 2 if total == 2 else max(3, (total * 3 + 9) // 10)
+    REPEATED = {t for t, c in head_foot.items() if t and c >= min_rep}
 
     def is_chrome(l):
         t = norm(l)
@@ -858,8 +867,7 @@ def run(PDF, SRC, DST, TOC=""):
                     return None
                 return next(r for r in rs if k(r) == mk)
 
-            dflt = maj([r for r in recs if r['text'] or r['side']],
-                       max(3, int(total * 0.3)))
+            dflt = maj([r for r in recs if r['text'] or r['side']], min_rep)
             if dflt is None:
                 return None
             first = recs[0] if k(recs[0]) != k(dflt) else None

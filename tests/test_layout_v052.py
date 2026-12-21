@@ -221,6 +221,63 @@ def test_header_jurnal_dan_alignment_per_kolom(tmp_path, monkeypatch):
 
 # ---------- 3. titlePg: halaman 1 tanpa header, halaman 2+ ber-header ----------
 
+def test_header_dokumen_2_halaman(tmp_path, monkeypatch):
+    r"""Paper pendek 2 halaman dengan running header yang SAMA di keduanya:
+    kemunculan 2x = 100% halaman — ambang repetisi harus menerima (dulu
+    ambang 3 membuat header tak ditanam DAN anchor page-break hilang).
+    Nomor halaman tetap jadi field PAGE, tanpa titlePg (hal. 1 sama)."""
+    layout = ''
+    for p in (1, 2):
+        layout += f'JOURNAL NAME {p}\nBadan halaman {p} satu baris teks\n\f'
+    pages = ''
+    for p in (1, 2):
+        pages += _page(612, [
+            _w(60, 40, 140, 50, 'JOURNAL'), _w(150, 40, 200, 50, 'NAME'),
+            _w(540, 40, 552, 50, str(p)),
+            _w(60, 100, 400, 112, f'BADANHALAMAN{p}'),
+        ])
+    monkeypatch.setattr(pkg.graft.subprocess, 'run',
+                        _fake_run(layout, f'<doc>{pages}</doc>'))
+
+    body = ('<w:p><w:r><w:t>Badan halaman 1 satu baris teks</w:t></w:r></w:p>'
+            + DOC_TAIL_1COL)
+    dst = str(tmp_path / 'out.docx')
+    pkg.graft.run(str(tmp_path / 'x.pdf'), _docx(tmp_path, body), dst)
+
+    z = zipfile.ZipFile(dst)
+    assert 'word/header1.xml' in z.namelist()
+    h1 = z.read('word/header1.xml').decode('utf-8')
+    assert 'JOURNAL NAME' in h1 and 'fldSimple w:instr=" PAGE "' in h1
+    doc = z.read('word/document.xml').decode('utf-8')
+    assert '<w:headerReference w:type="default"' in doc
+    assert '<w:titlePg/>' not in doc            # kedua halaman ber-header sama
+
+
+def test_dokumen_1_halaman_tanpa_header_palsu(tmp_path, monkeypatch):
+    r"""Dokumen 1 halaman: kemunculan tunggal tak bisa dibedakan dari konten
+    lewat repetisi — sengaja TANPA header (guard false-positive; garis atas
+    tak boleh menjadi header yang berulang di seluruh halaman DOCX)."""
+    layout = 'Solo Top Line\nIsi satu halaman penuh di sini\n\f'
+    pages = _page(612, [
+        _w(60, 40, 200, 50, 'Solo Top Line'),
+        _w(60, 100, 400, 112, 'Isisatuh alamanpenuh'),
+    ])
+    monkeypatch.setattr(pkg.graft.subprocess, 'run',
+                        _fake_run(layout, f'<doc>{pages}</doc>'))
+
+    body = ('<w:p><w:r><w:t>Isi satu halaman penuh di sini</w:t></w:r></w:p>'
+            + DOC_TAIL_1COL)
+    dst = str(tmp_path / 'out.docx')
+    pkg.graft.run(str(tmp_path / 'x.pdf'), _docx(tmp_path, body), dst)
+
+    z = zipfile.ZipFile(dst)
+    assert 'word/header1.xml' not in z.namelist()
+    doc = z.read('word/document.xml').decode('utf-8')
+    assert '<w:headerReference' not in doc
+
+
+# ---------- 4. titlePg: halaman 1 tanpa header, halaman 2+ ber-header ----------
+
 def test_titlepg_halaman_pertama_tanpa_header(tmp_path, monkeypatch):
     r"""Halaman 1 (judul) tanpa running header, halaman 2+ ber-header teks
     (tanpa nomor) — first header kosong + titlePg; teks murni tanpa field."""
