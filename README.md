@@ -216,7 +216,14 @@ without a single hardcode — `polish` builds `pgSz`/`pgMar`/column width from
 it, and since v0.5.1 `typography` takes its body line-spacing and indent from
 the same dict (a 10 pt IEEEtran paper gets single spacing + 1 em indent, a
 12 pt thesis keeps its own values — the old constants now only apply when no
-probe is present). No probe
+probe is present) and, since v0.6.0, `graft` derives **geometric chrome
+zones** from it (body-top = 1in + `\topmargin` + `\headheight` + `\headsep`,
+body-bottom = + `\textheight`): any line entirely outside the body area whose
+text never appears in the DOCX body is a running header/footer — regardless
+of repetition — which recognizes per-page-different headers (`\leftmark`/
+`\rightmark`, resolved per parity into `evenAndOddHeaders`) while protecting
+titles pulled above the body top by `\vspace*{-…}` (their text lives in the
+DOCX body). No probe
 file (no `.cfg` path, different jobname) → every consumer keeps its previous
 extraction-based fallback.
 

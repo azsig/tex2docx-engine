@@ -32,6 +32,14 @@ dicocokkan ke paragraf DOCX dan diberi page-break.
   w:footer dari posisi terukur. Nomor halaman DISTRIP sebelum normalisasi chrome
   — dulu baris header ber-nomor tak pernah terdeteksi berulang dan bocor ke
   anchor/alignment/vgap sebagai konten (dokumen 2 kolom kehilangan SEMUA anchor).
+- ZONA CHROME GEOMETRIS dari probe (v0.6.0): body-top = 1in + \topmargin +
+  \headheight + \headsep, body-bottom = body-top + \textheight — baris yang
+  seluruhnya di luar rentang itu dan teksnya TAK ADA di badan DOCX = chrome,
+  TANPA peduli repetisi. Membuka running header BEDA-PER-HALaman (\leftmark/
+  \rightmark twoside, kemunculan 1x -> diputuskan per paritas jadi
+  evenAndOddHeaders) sekaligus melindungi judul yang ditarik \vspace*{-...}
+  melewati body-top (teksnya ada di DOCX -> bukan chrome). Probe absen ->
+  perilaku repetisi lama apa adanya.
 - WEIGHT oracle: bold judul dibaca dari NAMA FONT pdftohtml -xml (weight ada di
   nama PostScript: NimbusRomNo9L-Medi = bold-nya Times URW, *-Bold, CMBX*) —
   mapping style make4ht→docx kerap menjatuhkan bold judul. Bold ditanam pada
@@ -117,11 +125,34 @@ def _drawing_above(j, segs, idxs, para_texts, max_back=3):
     return None
 
 
-def run(PDF, SRC, DST, TOC=""):
+def run(PDF, SRC, DST, TOC="", probe=None):
 
     def norm(s):
         s = unicodedata.normalize('NFKC', s)
         return re.sub(r'[\s­\-‐‑…·•.,;:!?"\'“”‘’«»()\[\]]+', '', s).lower()
+
+    # ---------- 0. zona chrome GEOMETRIS dari probe (v0.6.0) ----------
+    # body-top eksak = 1in + \topmargin + \headheight + \headsep; body-bottom
+    # = body-top + \textheight. Baris yang SELURUHNYA di luar rentang itu tak
+    # mungkin konten badan — kriteria lebih kuat dari repetisi dan membuka
+    # running header BEDA-PER-HALaman (\leftmark/\rightmark twoside, paper
+    # pendek) yang kemunculannya hanya 1x. Probe absen -> perilaku repetisi
+    # lama apa adanya (fallback wajib).
+    body_top = body_bot = None
+    if probe:
+        def ppt(key):
+            raw = re.split(r'\s+(?:plus|minus)\b',
+                           str(probe.get(key, '')).strip())[0]
+            m = re.match(r'(-?[\d.]+)pt$', raw)
+            return float(m.group(1)) if m else None
+
+        _tmg, _hh, _hs = ppt('topmargin'), ppt('headheight'), ppt('headsep')
+        _th, _ph = ppt('textheight'), ppt('paperheight')
+        if None not in (_tmg, _hh, _hs, _th, _ph):
+            bt = 72.27 + _tmg + _hh + _hs
+            bb = bt + _th
+            if 20 < bt < bb < _ph:
+                body_top, body_bot = bt, bb
 
     # ---------- 1. Anchor batas halaman dari PDF (pdftotext, halaman dipisah \f) ----------
     raw = subprocess.run(['pdftotext', '-layout', PDF, '-'],
@@ -184,8 +215,18 @@ def run(PDF, SRC, DST, TOC=""):
         """Chrome-check utk baris bbox: teks baris bbox masih MENGGANTUNG
         nomor halaman (norm-nya tak pernah cocok REPEATED yang sudah distrip)
         — strip dulu, lalu klasifikasi. Hanya untuk KLASIFIKASI; teks baris
-        untuk pencocokan tetap L['t'] apa adanya."""
-        return is_chrome(L['t']) or is_chrome(_strip_pageno(L['t'], pno + 1)[1])
+        untuk pencocokan tetap L['t'] apa adanya. Dengan probe: baris yang
+        seluruhnya di luar rentang badan (atas body-top / bawah body-bottom)
+        dan teksnya TAK ADA di badan DOCX = chrome (running header beda-
+        per-halaman pun kena; judul yang ditarik melewati body-top aman karena
+        teksnya ada di DOCX)."""
+        if is_chrome(L['t']) or is_chrome(_strip_pageno(L['t'], pno + 1)[1]):
+            return True
+        t = norm(L['t'])
+        if t and body_top is not None and (
+                L['y1'] <= body_top - 2 or L['y0'] >= body_bot + 2):
+            return t not in para_norms
+        return False
 
     anchors = []
     for pno in range(1, total):
@@ -218,6 +259,10 @@ def run(PDF, SRC, DST, TOC=""):
     idxs = [i for i, (k, _) in enumerate(segs) if k == 'para']
     para_texts = {i: norm(ptext_raw(segs[i][1])) for i in idxs}
     para_raw = {i: ptext_raw(segs[i][1]).strip() for i in idxs}
+    # teks paragraf DOCX (ternormalisasi) — pembeda chrome geometris: baris di
+    # zona header/footer yang TEKSNYA ADA di badan DOCX adalah konten (judul
+    # yang ditarik \vspace*{-...} melewati body-top), bukan running header
+    para_norms = set(para_texts.values())
     # Pada dokumen 2 kolom (IEEEtran dsb.), paragraf berisi <w:sectPr>
     # memisahkan bagian header 1-kolom (judul/penulis) dari area 2-kolom.
     twocol_start_j = None
@@ -803,10 +848,17 @@ def run(PDF, SRC, DST, TOC=""):
             return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 
         def zone(lines, where, pno):
-            """Baris teks di ZONA header/footer: di atas baris konten pertama /
-            di bawah baris konten terakhir (konten = bukan chrome). pno WAJIB
-            parameter — closure ke variabel loop lain mengambil nilai basi
-            (sisa iterasi vgap = halaman terakhir)."""
+            """Baris teks di ZONA header/footer. Dengan probe: batas GEOMETRIS
+            (atas body-top / bawah body-bottom — baris di sana sudah dinyatakan
+            chrome oleh chrome_ln bila teksnya tak ada di DOCX). Tanpa probe:
+            fallback turunan konten (atas baris konten pertama / di bawah
+            terakhir). pno WAJIB parameter — closure ke variabel loop lain
+            mengambil nilai basi (sisa iterasi vgap = halaman terakhir)."""
+            if body_top is not None:
+                if where == 'top':
+                    return [L for L in lines
+                            if L['t'] and L['y1'] <= body_top - 2]
+                return [L for L in lines if L['t'] and L['y0'] >= body_bot + 2]
             content = [L for L in lines if not chrome_ln(L, pno)]
             if not content:
                 return []
@@ -824,6 +876,12 @@ def run(PDF, SRC, DST, TOC=""):
                         'dist': None}
             text = ' '.join(L['t'] for L in zl).strip()
             side, txt = _strip_pageno(text, pno + 1)
+            if txt and norm(txt) in para_norms:
+                # teks ada di badan DOCX = KONTEN (judul yang ditarik
+                # \\vspace*{-...} melewati body-top dsb.), bukan running
+                # header — pelindung utama zona geometris
+                return {'text': '', 'side': None, 'align': 'left', 'h': 0.0,
+                        'dist': None}
             x0 = min(L['x0'] for L in zl)
             x1 = max(L['x1'] for L in zl)
             mid = (x0 + x1) / 2
@@ -868,8 +926,30 @@ def run(PDF, SRC, DST, TOC=""):
                 return next(r for r in rs if k(r) == mk)
 
             dflt = maj([r for r in recs if r['text'] or r['side']], min_rep)
+            first = None
             if dflt is None:
-                return None
+                filled = [r for r in recs if r['text'] or r['side']]
+                if not filled or total < 2:
+                    return None
+                # TANPA repetisi (header beda-per-halaman / paper pendek) —
+                # kandidat sudah lolos dua saringan: zona GEOMETRIS (probe)
+                # + teks tak-ada-di-badan-DOCX. Putusan per paritas.
+                odd_f = maj(recs[0::2], 1)
+                even_f = maj(recs[1::2], 1)
+                odd_f = odd_f if (odd_f and (odd_f['text'] or odd_f['side'])) \
+                    else None
+                even_f = even_f if (even_f and (even_f['text']
+                                                or even_f['side'])) else None
+                if odd_f and even_f:
+                    if k(odd_f) != k(even_f):
+                        # \leftmark/\rightmark twoside -> evenAndOddHeaders
+                        return {'dflt': odd_f, 'first': None, 'odd': odd_f,
+                                'even': even_f, 'eo': True}
+                    dflt = odd_f            # kedua paritas sama
+                elif odd_f or even_f:
+                    dflt = odd_f or even_f  # satu paritas ber-header saja
+                else:
+                    dflt = filled[0]        # teks tunggal lintas paritas
             first = recs[0] if k(recs[0]) != k(dflt) else None
             odd = maj(recs[2::2], max(2, int(total * 0.15)))
             even = maj(recs[1::2], max(2, int(total * 0.15)))

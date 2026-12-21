@@ -586,7 +586,8 @@ def _convert(workdir, main, out, font, tmp, keep, pdf='auto',
               'dari marker \\newpage + awal bab')
         return out
     toc = os.path.join(workdir, f'{main}.toc')
-    graft.run(pdf_path, p2, out, toc if os.path.isfile(toc) else '')
+    graft.run(pdf_path, p2, out, toc if os.path.isfile(toc) else '',
+              probe=probe)
     return out
 
 
